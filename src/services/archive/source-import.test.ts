@@ -5,6 +5,7 @@ import { parseSourceFiles } from './source-import';
 import { parseProjectZip } from './zip-import';
 import { createProjectZip } from './zip-export';
 import { createProjectFile, repairWorkspace } from '@/services/project/virtual-filesystem';
+import { readBlobArrayBuffer } from '@/utils/blob';
 
 const signal = new AbortController().signal;
 
@@ -70,16 +71,69 @@ describe('source import', () => {
     expect(result.ignoredCount).toBe(2);
   });
 
-  it('rejects unsupported selections, oversized sources, and corrupt archives', async () => {
-    await expect(parseSourceFiles([makeFile('site/logo.png', 'png')], true, signal)).rejects.toThrow(
+  it('rejects unsupported selections, invalid asset signatures, oversized sources, and corrupt archives', async () => {
+    await expect(parseSourceFiles([makeFile('site/archive.bin', 'bin')], true, signal)).rejects.toThrow(
       /no supported/i,
     );
+    await expect(parseSourceFiles([makeFile('site/logo.png', 'png')], true, signal)).rejects.toThrow(
+      /signature/i,
+    );
     await expect(
-      parseSourceFiles([makeFile('big.js', 'x'.repeat(2 * 1024 * 1024 + 1))], false, signal),
-    ).rejects.toThrow(/2 MB/);
+      parseSourceFiles([makeFile('big.js', 'x'.repeat(5 * 1024 * 1024 + 1))], false, signal),
+    ).rejects.toThrow(/5 MB/);
     await expect(parseProjectZip(makeFile('invalid.zip', 'not an archive'))).rejects.toThrow(
       /valid ZIP/i,
     );
+  });
+
+  it('imports and round-trips binary PNG and SVG assets via ZIP preserving exact bytes', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const svgText = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>';
+    const pngFile = new File([pngBytes], 'logo.png', { type: 'image/png' });
+    Object.defineProperties(pngFile, {
+      arrayBuffer: { value: async () => pngBytes.buffer },
+      webkitRelativePath: { value: 'site/assets/images/logo.png' },
+    });
+    const svgFile = makeFile('site/assets/images/hero.svg', svgText);
+
+    const parsed = await parseSourceFiles(
+      [makeFile('site/index.html', '<img src="assets/images/logo.png">'), pngFile, svgFile],
+      true,
+      signal,
+    );
+    expect(parsed.assets.map((a) => a.path)).toEqual([
+      'assets/images/hero.svg',
+      'assets/images/logo.png',
+    ]);
+
+    const index = createProjectFile('index.html', '<img src="assets/images/logo.png">');
+    const ws = repairWorkspace({
+      files: { [index.id]: index },
+      fileOrder: [index.id],
+      activeFileId: index.id,
+      entryFileId: index.id,
+    });
+    const assetMetas = parsed.assets.map((a, idx) => ({
+      id: `asset-${idx}`,
+      projectId: ws.id,
+      name: a.name,
+      path: a.path,
+      category: a.category,
+      mimeType: a.mimeType,
+      byteSize: a.byteSize,
+      revision: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    }));
+    const blobsById = new Map(parsed.assets.map((a, idx) => [`asset-${idx}`, a.blob]));
+    const zipBlob = await createProjectZip(ws, assetMetas, async (id) => blobsById.get(id) ?? null);
+    const reimported = await parseProjectZip(new File([zipBlob], 'site.zip'));
+    expect(reimported.assets.map((a) => a.path)).toEqual([
+      'assets/images/hero.svg',
+      'assets/images/logo.png',
+    ]);
+    const reimportedPng = reimported.assets.find((a) => a.path === 'assets/images/logo.png')!;
+    expect(new Uint8Array(await readBlobArrayBuffer(reimportedPng.blob))).toEqual(pngBytes);
   });
 
   it('exports and reimports a full multi-file project preserving paths, casing, and UTF-8', async () => {

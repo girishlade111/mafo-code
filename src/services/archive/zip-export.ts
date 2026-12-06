@@ -7,6 +7,7 @@ import {
 } from '@/services/project/virtual-filesystem';
 import { buildExportHtml } from '@/services/runtime/document-builder';
 import { getAssetBlob } from '@/services/storage/asset-repository';
+import { readBlobArrayBuffer } from '@/utils/blob';
 
 function hasLocalStyleLink(html: string): boolean {
   return /<link\b[^>]*rel\s*=\s*(?:"[^"]*\bstylesheet\b[^"]*"|'[^']*\bstylesheet\b[^']*')[^>]*>/i.test(
@@ -70,7 +71,7 @@ export async function createProjectZip(
   for (const asset of assets) {
     const blob = await resolveBlob(asset.id);
     if (!blob) continue;
-    const buffer = await blob.arrayBuffer();
+    const buffer = await readBlobArrayBuffer(blob);
     zip.file(asset.path, buffer, { binary: true });
   }
   return zip.generateAsync({

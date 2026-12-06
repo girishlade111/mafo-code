@@ -72,7 +72,7 @@ describe('parseProjectZip', () => {
   });
 
   it('rejects oversized archives before parsing', async () => {
-    const file = new File([new Uint8Array(16 * 1024 * 1024)], 'big.zip');
+    const file = new File([new Uint8Array(51 * 1024 * 1024)], 'big.zip');
     await expect(parseProjectZip(file)).rejects.toThrow(/too large/i);
   });
 

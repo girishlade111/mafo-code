@@ -9,6 +9,7 @@ import { parseRuntimeMessage } from '@/services/runtime/bridge-validation';
 import { resolveBundleChange } from '@/services/runtime/preview-update';
 import { runtimeAssetRegistry } from '@/services/runtime/asset-registry';
 import { getAssetBlob } from '@/services/storage/asset-repository';
+import { readBlobArrayBuffer } from '@/utils/blob';
 import { resolveProjectReference } from '@/services/project/project-paths';
 import { findFileByPath } from '@/services/project/virtual-filesystem';
 import type { PreviewBundle } from '@/services/project/preview-adapter';
@@ -520,7 +521,7 @@ export function usePreviewEngine(): PreviewEngine {
                 payloadAssets.push({ path: reqPath, found: false });
                 continue;
               }
-              const buffer = await blob.arrayBuffer();
+              const buffer = await readBlobArrayBuffer(blob);
               transferList.push(buffer);
               payloadAssets.push({
                 path: reqPath,

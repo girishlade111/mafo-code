@@ -211,7 +211,7 @@ export function createRuntimeBridgeScript(
   }
 
   function isExternalUrl(url) {
-    return /^(?:https?:|mailto:|tel:|sms:|about:|\/\/)/i.test(url);
+    return /^(?:https?:|mailto:|tel:|sms:|about:|\\/\\/)/i.test(url);
   }
 
   function isDataOrBlobUrl(url) {
@@ -306,7 +306,7 @@ export function createRuntimeBridgeScript(
   }
 
   function replaceAssetTokensInCss(templateText) {
-    return String(templateText).replace(/__CC_ASSET__:([^"'\)\s]+)/g, function (_, tokenBody) {
+    return String(templateText).replace(/__CC_ASSET__:([^"')\\s]+)/g, function (_, tokenBody) {
       var hashIdx = tokenBody.indexOf("#");
       var path = hashIdx >= 0 ? tokenBody.slice(0, hashIdx) : tokenBody;
       var fragment = hashIdx >= 0 ? tokenBody.slice(hashIdx) : "";
@@ -387,7 +387,7 @@ export function createRuntimeBridgeScript(
       for (var e = 0; e < entries.length; e += 1) {
         var entry = entries[e].trim();
         if (!entry) continue;
-        var spaceIdx = entry.search(/\s/);
+        var spaceIdx = entry.search(/\\s/);
         var candidatePath = spaceIdx >= 0 ? entry.slice(0, spaceIdx) : entry;
         var descriptor = spaceIdx >= 0 ? entry.slice(spaceIdx) : "";
         if (blobUrlByPath[candidatePath]) {
@@ -743,7 +743,7 @@ export function createRuntimeBridgeScript(
 
     if (data.type === "css-update") {
       var targetStyle = data.stylesheetPath
-        ? document.querySelector('style[data-cc-stylesheet-path="' + String(data.stylesheetPath).replace(/"/g, '\\"') + '"]')
+        ? document.querySelector('style[data-cc-stylesheet-path=' + JSON.stringify(String(data.stylesheetPath)) + ']')
         : document.getElementById("cc-injected-style");
       if (targetStyle) {
         var nextCss = String(data.css == null ? "" : data.css);
