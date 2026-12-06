@@ -7,10 +7,12 @@ import {
   WORKSPACE_SCHEMA_VERSION,
 } from './db';
 import {
+  createEmptyWorkspace,
   repairWorkspace,
   workspaceFromLegacy,
 } from '@/services/project/virtual-filesystem';
-import { normalizeProjectPath } from '@/services/project/project-paths';
+import { normalizeProjectPath, projectBasename } from '@/services/project/project-paths';
+import { safeStorage } from '@/features/settings/preferences';
 
 export type LoadWorkspaceResult =
   | { status: 'found'; workspace: ProjectWorkspace; updatedAt: number; migrated: boolean }
@@ -26,7 +28,20 @@ const LANGUAGES: ReadonlySet<ProjectLanguage> = new Set<ProjectLanguage>([
   'markdown',
 ]);
 
-function isProjectFile(value: unknown): value is ProjectFile {
+function readPreferredActiveFile(): string | null {
+  try {
+    const raw = safeStorage?.getItem('code-compiler:preferences:v1');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { state?: { activeFile?: unknown } };
+    const active = parsed?.state?.activeFile;
+    return typeof active === 'string' && active.length > 0 ? active : null;
+  } catch {
+    return null;
+  }
+}
+
+function isProjectFile(value: unknown): value is Partial<ProjectFile> &
+  Pick<ProjectFile, 'id' | 'path' | 'content' | 'language'> {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as Partial<ProjectFile>;
   if (typeof candidate.id !== 'string' || candidate.id.length === 0) return false;
@@ -42,6 +57,7 @@ function normalizeWorkspaceFiles(files: unknown): ProjectFile[] {
   const seenIds = new Set<string>();
   const seenPaths = new Set<string>();
   const normalized: ProjectFile[] = [];
+  const now = Date.now();
   for (const value of files) {
     if (!isProjectFile(value)) continue;
     if (seenIds.has(value.id)) continue;
@@ -54,18 +70,27 @@ function normalizeWorkspaceFiles(files: unknown): ProjectFile[] {
     if (seenPaths.has(path)) continue;
     seenIds.add(value.id);
     seenPaths.add(path);
+    const updatedAt = typeof value.updatedAt === 'number' ? value.updatedAt : now;
     normalized.push({
       id: value.id,
+      name: typeof value.name === 'string' && value.name.length > 0 ? value.name : projectBasename(path),
       path,
       content: value.content,
       language: value.language,
-      updatedAt: typeof value.updatedAt === 'number' ? value.updatedAt : Date.now(),
+      revision: typeof value.revision === 'number' && value.revision > 0 ? value.revision : 1,
+      createdAt: typeof value.createdAt === 'number' ? value.createdAt : updatedAt,
+      updatedAt,
     });
   }
   return normalized;
 }
 
-function toWorkspace(record: WorkspaceRecord): ProjectWorkspace | null {
+export function recordToWorkspace(record: WorkspaceRecord): ProjectWorkspace | null {
+  if (!Array.isArray(record.files)) return null;
+  const updatedAt = typeof record.updatedAt === 'number' ? record.updatedAt : Date.now();
+  if (record.files.length === 0) {
+    return createEmptyWorkspace(updatedAt);
+  }
   const files = normalizeWorkspaceFiles(record.files);
   if (files.length === 0) return null;
   const fileMap: Record<string, ProjectFile> = {};
@@ -78,14 +103,19 @@ function toWorkspace(record: WorkspaceRecord): ProjectWorkspace | null {
     if (!fileOrder.includes(file.id)) fileOrder.push(file.id);
   }
   return repairWorkspace({
+    id: record.id || WORKSPACE_ID,
+    schemaVersion: WORKSPACE_SCHEMA_VERSION,
     files: fileMap,
     fileOrder,
     activeFileId: typeof record.activeFileId === 'string' ? record.activeFileId : fileOrder[0],
-    entryFileId: typeof record.entryFileId === 'string' ? record.entryFileId : '',
+    entryFileId: typeof record.entryFileId === 'string' ? record.entryFileId : null,
+    activeWebsitePageId:
+      typeof record.activeWebsitePageId === 'string' ? record.activeWebsitePageId : null,
+    updatedAt,
   });
 }
 
-function migrateLegacy(record: WorkspaceRecord): ProjectWorkspace | null {
+export function migrateLegacyRecord(record: Partial<WorkspaceRecord>): ProjectWorkspace | null {
   if (
     typeof record.html !== 'string' ||
     typeof record.css !== 'string' ||
@@ -94,7 +124,13 @@ function migrateLegacy(record: WorkspaceRecord): ProjectWorkspace | null {
     return null;
   }
   const updatedAt = typeof record.updatedAt === 'number' ? record.updatedAt : Date.now();
-  return workspaceFromLegacy(record.html, record.css, record.js, updatedAt);
+  return workspaceFromLegacy(
+    record.html,
+    record.css,
+    record.js,
+    updatedAt,
+    readPreferredActiveFile(),
+  );
 }
 
 export function workspaceToRecord(workspace: ProjectWorkspace, updatedAt = Date.now()): WorkspaceRecord {
@@ -102,11 +138,12 @@ export function workspaceToRecord(workspace: ProjectWorkspace, updatedAt = Date.
     .map((id) => workspace.files[id])
     .filter((file): file is ProjectFile => Boolean(file));
   return {
-    id: WORKSPACE_ID,
+    id: workspace.id || WORKSPACE_ID,
     files: files.map((file) => ({ ...file })),
     fileOrder: [...workspace.fileOrder],
     activeFileId: workspace.activeFileId,
     entryFileId: workspace.entryFileId,
+    activeWebsitePageId: workspace.activeWebsitePageId,
     updatedAt,
     schemaVersion: WORKSPACE_SCHEMA_VERSION,
   };
@@ -117,7 +154,8 @@ export async function loadWorkspace(): Promise<LoadWorkspaceResult> {
     return { status: 'unavailable', message: 'IndexedDB is not available in this browser.' };
   }
   try {
-    const record = await getDatabase().workspaces.get(WORKSPACE_ID);
+    const db = getDatabase();
+    const record = await db.workspaces.get(WORKSPACE_ID);
     if (!record) return { status: 'empty' };
     if (typeof record.schemaVersion === 'number' && record.schemaVersion > WORKSPACE_SCHEMA_VERSION) {
       return {
@@ -128,25 +166,25 @@ export async function loadWorkspace(): Promise<LoadWorkspaceResult> {
     const updatedAt = typeof record.updatedAt === 'number' ? record.updatedAt : Date.now();
 
     if (record.schemaVersion !== WORKSPACE_SCHEMA_VERSION) {
-      const legacy = record.schemaVersion === LEGACY_WORKSPACE_SCHEMA_VERSION
-        ? migrateLegacy(record)
-        : null;
+      const canMigrateLegacy =
+        record.schemaVersion === LEGACY_WORKSPACE_SCHEMA_VERSION ||
+        (record.schemaVersion === undefined && typeof record.html === 'string');
+      const legacy = canMigrateLegacy ? migrateLegacyRecord(record) : null;
       if (!legacy) {
         return {
           status: 'invalid',
           message: 'Saved workspace data is incomplete or uses an unsupported format.',
         };
       }
-      // Persist the upgraded record so the migration runs only once.
       try {
-        await getDatabase().workspaces.put(workspaceToRecord(legacy, updatedAt));
+        await db.workspaces.put(workspaceToRecord(legacy, updatedAt));
       } catch {
         // Keep the migrated workspace in memory even if the rewrite fails.
       }
       return { status: 'found', workspace: legacy, updatedAt, migrated: true };
     }
 
-    const workspace = toWorkspace(record);
+    const workspace = recordToWorkspace(record);
     if (!workspace) {
       return {
         status: 'invalid',
