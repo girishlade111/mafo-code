@@ -14,6 +14,21 @@ describe('sanitizePreferences', () => {
     }
   });
 
+  it('restores always-live updates without reopening a hidden preview', () => {
+    const result = sanitizePreferences({
+      autoPreview: false,
+      previewOpen: false,
+      mobileView: 'preview',
+      splitRatio: 0.6,
+      panelOpen: true,
+    });
+    expect(result.autoPreview).toBe(true);
+    expect(result.previewOpen).toBe(false);
+    expect(result.mobileView).toBe('editor');
+    expect(result.splitRatio).toBe(0.6);
+    expect(result.panelOpen).toBe(true);
+  });
+
   it('preserves valid values', () => {
     const result = sanitizePreferences({
       theme: 'light',
