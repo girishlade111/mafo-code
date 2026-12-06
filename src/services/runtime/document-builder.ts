@@ -402,8 +402,17 @@ export function composePreviewDocument(input: ComposePreviewInput): ComposedPrev
   doc.querySelectorAll('object[data]').forEach((obj) => {
     rewriteElementAssetAttr(obj, 'data', 'data-cc-src', pageFile.path, assetPaths, referencedAssets, missingResources);
   });
-  doc.querySelectorAll('use[href], image[href]').forEach((svgEl) => {
-    rewriteElementAssetAttr(svgEl, 'href', 'data-cc-href', pageFile.path, assetPaths, referencedAssets, missingResources);
+  doc.querySelectorAll('use, image').forEach((svgEl) => {
+    if (svgEl.hasAttribute('href')) {
+      rewriteElementAssetAttr(svgEl, 'href', 'data-cc-href', pageFile.path, assetPaths, referencedAssets, missingResources);
+    } else if (svgEl.hasAttribute('xlink:href')) {
+      const raw = svgEl.getAttribute('xlink:href');
+      if (raw) {
+        svgEl.removeAttribute('xlink:href');
+        svgEl.setAttribute('href', raw);
+        rewriteElementAssetAttr(svgEl, 'href', 'data-cc-href', pageFile.path, assetPaths, referencedAssets, missingResources);
+      }
+    }
   });
 
   // 6. Resolve <script> tags in document order (local classic, defer, async, module, inline).
@@ -747,4 +756,79 @@ export function buildExportHtml(html: string): string {
     doc.body.appendChild(script);
   }
   return `${serializeDoctype(doc)}\n${doc.documentElement.outerHTML}`;
+}
+
+/**
+ * Scan all HTML and CSS files in a workspace to identify every local asset path
+ * referenced by the project (used for missing-asset detection and recovery imports).
+ */
+export function collectWorkspaceReferencedAssets(workspace: ProjectWorkspace): Set<string> {
+  const referenced = new Set<string>();
+  if (typeof DOMParser === 'undefined') return referenced;
+
+  const byPath = new Map<string, ProjectFile>();
+  for (const file of Object.values(workspace.files)) {
+    byPath.set(file.path, file);
+  }
+  const emptyAssets = new Set<string>();
+
+  const recordRef = (raw: string | null, fromPath: string) => {
+    if (!raw) return;
+    const resolved = resolveProjectReference(raw, fromPath);
+    if (!resolved) return;
+    if (!byPath.has(resolved)) {
+      referenced.add(resolved);
+    }
+  };
+
+  for (const file of Object.values(workspace.files)) {
+    if (file.language === 'css') {
+      const res = rewriteCssUrls(file.content, file.path, emptyAssets);
+      for (const m of res.missingResources) {
+        if (!byPath.has(m.missingPath)) referenced.add(m.missingPath);
+      }
+      continue;
+    }
+    if (file.language !== 'html') continue;
+
+    const doc = new DOMParser().parseFromString(file.content, 'text/html');
+    doc.querySelectorAll('img[src], video[src], audio[src], source[src], track[src]').forEach((el) => {
+      recordRef(el.getAttribute('src'), file.path);
+    });
+    doc.querySelectorAll('video[poster]').forEach((el) => {
+      recordRef(el.getAttribute('poster'), file.path);
+    });
+    doc.querySelectorAll('img[srcset], source[srcset]').forEach((el) => {
+      const srcset = el.getAttribute('srcset') ?? '';
+      for (const part of srcset.split(',')) {
+        const url = part.trim().split(/\s+/)[0];
+        if (url) recordRef(url, file.path);
+      }
+    });
+    doc.querySelectorAll('link[href]').forEach((el) => {
+      const rel = (el.getAttribute('rel') ?? '').toLowerCase();
+      if (/\bicon\b|\bshortcut\b|\bapple-touch-icon\b/.test(rel)) {
+        recordRef(el.getAttribute('href'), file.path);
+      }
+    });
+    doc.querySelectorAll('use, image').forEach((el) => {
+      recordRef(el.getAttribute('href') ?? el.getAttribute('xlink:href'), file.path);
+    });
+    doc.querySelectorAll('style').forEach((styleNode) => {
+      const res = rewriteCssUrls(styleNode.textContent ?? '', file.path, emptyAssets);
+      for (const m of res.missingResources) {
+        if (!byPath.has(m.missingPath)) referenced.add(m.missingPath);
+      }
+    });
+    doc.querySelectorAll('[style]').forEach((el) => {
+      const inline = el.getAttribute('style') ?? '';
+      if (!/url\s*\(/i.test(inline)) return;
+      const res = rewriteCssUrls(inline, file.path, emptyAssets);
+      for (const m of res.missingResources) {
+        if (!byPath.has(m.missingPath)) referenced.add(m.missingPath);
+      }
+    });
+  }
+
+  return referenced;
 }
