@@ -18,7 +18,13 @@ export type MarkdownImageClassification =
   | { kind: 'safe-data'; url: string }
   | { kind: 'unsafe'; reason: string };
 
-const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 const SAFE_EXTERNAL_LINK_PROTOCOL = /^(?:https?:|mailto:)/i;
 const SAFE_EXTERNAL_IMAGE_PROTOCOL = /^https?:\/\//i;
 const SAFE_RASTER_DATA_IMAGE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[a-z0-9+/=\s]+$/i;
@@ -41,7 +47,7 @@ export function classifyMarkdownLink(
   if (!cleaned) {
     return { kind: 'unsafe', reason: 'Empty link target blocked.' };
   }
-  if (CONTROL_CHAR_PATTERN.test(cleaned)) {
+  if (hasControlChar(cleaned)) {
     return { kind: 'unsafe', reason: 'Control characters in link URL blocked.' };
   }
   if (/^(?:javascript|vbscript|data):/i.test(cleaned)) {
@@ -89,7 +95,7 @@ export function classifyMarkdownImage(
   if (!cleaned) {
     return { kind: 'unsafe', reason: 'Empty image source.' };
   }
-  if (CONTROL_CHAR_PATTERN.test(cleaned)) {
+  if (hasControlChar(cleaned)) {
     return { kind: 'unsafe', reason: 'Control characters in image URL blocked.' };
   }
   if (/^(?:javascript|vbscript):/i.test(cleaned)) {
