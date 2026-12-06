@@ -1,0 +1,41 @@
+:root {
+  --font-ui: Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-code: "JetBrains Mono", "Cascadia Code", Consolas, Menlo, Monaco, monospace;
+
+  --font-size-toolbar: 12px;
+  --font-size-tab: 12px;
+  --font-size-panel-label: 11px;
+  --font-size-code: 13px;
+  --font-size-console: 12px;
+  --font-size-status: 11px;
+  --font-size-tooltip: 12px;
+
+  --toolbar-height: 38px;
+  --tabbar-height: 34px;
+  --preview-toolbar-height: 34px;
+  --panel-header-height: 30px;
+  --statusbar-height: 24px;
+
+  --icon-size: 15px;
+  --control-size: 28px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 5px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  --transition-fast: 110ms ease;
+  --transition-medium: 150ms ease;
+
+  --html-color: #d89270;
+  --css-color: #85a8d4;
+  --javascript-color: #d9c473;
+
+  --selection-blue: rgba(131, 168, 213, 0.24);
+  --focus-ring: #83a8d5;
+}

@@ -1,0 +1,65 @@
+import { create } from 'zustand';
+import type { LogEntry, LogLevel, PreviewStatus } from '@/types';
+
+const MAX_LOG_ENTRIES = 500;
+
+interface RuntimeState {
+  status: PreviewStatus;
+  revision: number;
+  logs: LogEntry[];
+  restartNonce: number;
+  lastError: string | null;
+  setStatus: (status: PreviewStatus) => void;
+  setRevision: (revision: number) => void;
+  beginRun: (revision: number, options: { preserveLogs: boolean }) => void;
+  addLog: (entry: LogEntry) => void;
+  addSystemLog: (message: string, level?: LogLevel) => void;
+  clearLogs: () => void;
+  requestRestart: () => void;
+  setLastError: (message: string | null) => void;
+}
+
+function systemEntry(message: string, level: LogLevel = 'system'): LogEntry {
+  return {
+    id: `sys-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    level,
+    args: [{ text: message }],
+    timestamp: Date.now(),
+    origin: 'system',
+  };
+}
+
+export const useRuntimeStore = create<RuntimeState>()((set) => ({
+  status: 'starting',
+  revision: 0,
+  logs: [],
+  restartNonce: 0,
+  lastError: null,
+
+  setStatus: (status) => set({ status }),
+  setRevision: (revision) => set({ revision }),
+
+  beginRun: (revision, options) =>
+    set((state) => {
+      const logs = options.preserveLogs
+        ? [...state.logs, systemEntry(`Preview reloaded (revision ${revision}).`)]
+        : [systemEntry('Preview started.')];
+      return { revision, logs: logs.slice(-MAX_LOG_ENTRIES), status: 'updating' };
+    }),
+
+  addLog: (entry) =>
+    set((state) => ({
+      logs: [...state.logs, entry].slice(-MAX_LOG_ENTRIES),
+    })),
+
+  addSystemLog: (message, level = 'system') =>
+    set((state) => ({
+      logs: [...state.logs, systemEntry(message, level)].slice(-MAX_LOG_ENTRIES),
+    })),
+
+  clearLogs: () => set({ logs: [] }),
+
+  requestRestart: () => set((state) => ({ restartNonce: state.restartNonce + 1 })),
+
+  setLastError: (lastError) => set({ lastError }),
+}));

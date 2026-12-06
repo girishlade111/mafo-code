@@ -1,0 +1,56 @@
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --background: #18191a;
+  --editor-background: #18191a;
+  --toolbar-background: #202122;
+  --panel-background: #202122;
+  --secondary-surface: #292a2b;
+  --hover-background: #292a2b;
+  --border: #38393a;
+  --separator: #38393a;
+  --text-primary: #d5d5d5;
+  --text-secondary: #a5a5a5;
+  --text-muted: #858585;
+  --preview-surround: #222324;
+  --console-background: #1c1d1e;
+
+  --success: #84ae94;
+  --warning: #d9c473;
+  --error: #d87979;
+  --info: #83a8d5;
+
+  --input-background: #1c1d1e;
+  --input-background-disabled: #232425;
+  --active-background: #2f3031;
+  --selected-background: #2a3038;
+  --sidebar-border: #2c2d2e;
+
+  --overlay-backdrop: rgba(10, 11, 12, 0.58);
+  --scrim-hover: rgba(255, 255, 255, 0.055);
+  --scrim-active: rgba(255, 255, 255, 0.09);
+  --scrollbar-thumb: #454647;
+  --scrollbar-thumb-hover: #5b5c5d;
+  --scrollbar-track: transparent;
+
+  --statusbar-background: #202122;
+  --statusbar-text: #a5a5a5;
+  --badge-error-background: rgba(216, 121, 121, 0.13);
+  --badge-warning-background: rgba(217, 196, 115, 0.12);
+  --badge-info-background: rgba(131, 168, 213, 0.12);
+  --shadow-dialog: 0 16px 48px rgba(0, 0, 0, 0.45);
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.35);
+
+  --syntax-keyword: #c586c0;
+  --syntax-string: #a3bd8f;
+  --syntax-number: #d9c473;
+  --syntax-comment: #7c7f81;
+  --syntax-function: #dcdcae;
+  --syntax-type: #84c7c7;
+  --syntax-variable: #b9c7d6;
+  --syntax-tag: #d89270;
+  --syntax-attribute: #85a8d4;
+  --syntax-operator: #c5c5c5;
+  --syntax-invalid: #d87979;
+}

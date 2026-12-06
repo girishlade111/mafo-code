@@ -1,0 +1,248 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  Code2,
+  Download,
+  Keyboard,
+  Moon,
+  PanelBottom,
+  RotateCcw,
+  Save,
+  Settings,
+  Sun,
+  Upload,
+} from 'lucide-react';
+import { useSettingsStore } from '@/stores/settings-store';
+import { useWorkspaceStore } from '@/stores/workspace-store';
+import { useRuntimeStore } from '@/stores/runtime-store';
+import { notify } from '@/stores/notification-store';
+import { exportProjectZip } from '@/services/archive/zip-export';
+
+interface TopbarProps {
+  onOpenSettings: () => void;
+  onOpenShortcuts: () => void;
+  onOpenImport: () => void;
+  onRequestReset: () => void;
+}
+
+export function Topbar({
+  onOpenSettings,
+  onOpenShortcuts,
+  onOpenImport,
+  onRequestReset,
+}: TopbarProps) {
+  const theme = useSettingsStore((state) => state.theme);
+  const panelOpen = useSettingsStore((state) => state.panelOpen);
+  const mobileView = useSettingsStore((state) => state.mobileView);
+  const update = useSettingsStore((state) => state.update);
+  const sources = useWorkspaceStore((state) => state.sources);
+  const saveNow = useWorkspaceStore((state) => state.saveNow);
+  const requestRestart = useRuntimeStore((state) => state.requestRestart);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  const save = async () => {
+    const ok = await saveNow({ explicit: true });
+    notify(ok ? 'success' : 'warning', ok ? 'Workspace saved locally.' : 'Could not save the workspace.');
+  };
+
+  const exportZip = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setMenuOpen(false);
+    try {
+      const filename = await exportProjectZip(sources);
+      notify('success', `Exported ${filename}.`);
+    } catch {
+      notify('error', 'The ZIP export failed. Try again.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <header className="topbar">
+      <div className="topbar__brand">
+        <span className="topbar__mark" aria-hidden="true">
+          <Code2 size={12} strokeWidth={1.9} />
+        </span>
+        <span className="topbar__name">Code Compiler</span>
+        <span className="topbar__label" style={{ color: 'var(--text-muted)', fontSize: 10 }}>
+          index.html · style.css · script.js
+        </span>
+      </div>
+
+      <div className="topbar__actions">
+        <div className="mobile-switch" role="tablist" aria-label="Mobile workspace view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileView === 'editor'}
+            className="mobile-switch__button"
+            onClick={() => update({ mobileView: 'editor' })}
+          >
+            Editor
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileView === 'preview'}
+            className="mobile-switch__button"
+            onClick={() => update({ mobileView: 'preview' })}
+          >
+            Preview
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="ui-button ui-button--small"
+          onClick={requestRestart}
+          data-tooltip="Reload the preview"
+        >
+          <RotateCcw size={13} strokeWidth={1.8} />
+          <span className="topbar__nameshort">Run</span>
+        </button>
+
+        <button
+          type="button"
+          className="ui-button ui-button--icon ui-button--desktop"
+          aria-label="Save workspace"
+          data-tooltip="Save (Ctrl+S)"
+          onClick={() => void save()}
+        >
+          <Save size={14} strokeWidth={1.8} />
+        </button>
+
+        <button
+          type="button"
+          className={`ui-button ui-button--icon${panelOpen ? ' is-active' : ''}`}
+          aria-label={panelOpen ? 'Hide developer panel' : 'Show developer panel'}
+          aria-pressed={panelOpen}
+          data-tooltip="Developer panel (Ctrl+`)"
+          onClick={() => update({ panelOpen: !panelOpen })}
+        >
+          <PanelBottom size={14} strokeWidth={1.8} />
+        </button>
+
+        <button
+          type="button"
+          className="ui-button ui-button--icon"
+          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          data-tooltip={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+          onClick={() => update({ theme: theme === 'dark' ? 'light' : 'dark' })}
+        >
+          {theme === 'dark' ? <Sun size={14} strokeWidth={1.8} /> : <Moon size={14} strokeWidth={1.8} />}
+        </button>
+
+        <button
+          type="button"
+          className="ui-button ui-button--icon"
+          aria-label="Open settings"
+          data-tooltip="Settings (Ctrl+,)"
+          onClick={onOpenSettings}
+        >
+          <Settings size={14} strokeWidth={1.8} />
+        </button>
+
+        <span className="topbar__divider" aria-hidden="true" />
+
+        <div className="menu-anchor" ref={menuRef}>
+          <button
+            type="button"
+            className="ui-button ui-button--small"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((value) => !value)}
+          >
+            Project
+            <ChevronDown size={12} strokeWidth={1.8} />
+          </button>
+          {menuOpen ? (
+            <div className="menu" role="menu" aria-label="Project actions">
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenImport();
+                }}
+              >
+                <Upload size={13} strokeWidth={1.8} />
+                Import ZIP
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                disabled={exporting}
+                onClick={() => void exportZip()}
+              >
+                <Download size={13} strokeWidth={1.8} />
+                Export ZIP
+              </button>
+              <div className="menu__separator" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void save();
+                }}
+              >
+                <Check size={13} strokeWidth={1.8} />
+                Save workspace
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenShortcuts();
+                }}
+              >
+                <Keyboard size={13} strokeWidth={1.8} />
+                Keyboard shortcuts
+              </button>
+              <div className="menu__separator" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onRequestReset();
+                }}
+              >
+                <RotateCcw size={13} strokeWidth={1.8} />
+                Reset workspace
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </header>
+  );
+}

@@ -1,0 +1,62 @@
+[data-theme='light'] {
+  color-scheme: light;
+
+  --background: #ffffff;
+  --editor-background: #ffffff;
+  --toolbar-background: #f3f3f3;
+  --panel-background: #f5f5f5;
+  --secondary-surface: #eaeaea;
+  --hover-background: #e8e8e8;
+  --border: #dcdcdc;
+  --separator: #dcdcdc;
+  --text-primary: #252525;
+  --text-secondary: #555555;
+  --text-muted: #707070;
+  --preview-surround: #efefef;
+  --console-background: #fafafa;
+
+  --success: #3f7352;
+  --warning: #8a6d1f;
+  --error: #b04444;
+  --info: #2f6599;
+
+  --html-color: #a8542c;
+  --css-color: #2f6599;
+  --javascript-color: #7c6412;
+
+  --input-background: #ffffff;
+  --input-background-disabled: #f0f0f0;
+  --active-background: #dedede;
+  --selected-background: #e3ebf4;
+  --sidebar-border: #e2e2e2;
+
+  --overlay-backdrop: rgba(20, 20, 20, 0.28);
+  --scrim-hover: rgba(0, 0, 0, 0.045);
+  --scrim-active: rgba(0, 0, 0, 0.075);
+  --scrollbar-thumb: #c6c6c6;
+  --scrollbar-thumb-hover: #a8a8a8;
+  --scrollbar-track: transparent;
+
+  --statusbar-background: #f3f3f3;
+  --statusbar-text: #555555;
+  --badge-error-background: rgba(176, 68, 68, 0.1);
+  --badge-warning-background: rgba(138, 109, 31, 0.1);
+  --badge-info-background: rgba(47, 101, 153, 0.09);
+  --shadow-dialog: 0 16px 44px rgba(0, 0, 0, 0.16);
+  --shadow-menu: 0 8px 22px rgba(0, 0, 0, 0.12);
+
+  --selection-blue: rgba(47, 101, 153, 0.18);
+  --focus-ring: #2f6599;
+
+  --syntax-keyword: #8a3f86;
+  --syntax-string: #3f6b2f;
+  --syntax-number: #7c6412;
+  --syntax-comment: #7a7a7a;
+  --syntax-function: #5b5b1f;
+  --syntax-type: #1f6f6f;
+  --syntax-variable: #2b4c6f;
+  --syntax-tag: #a8542c;
+  --syntax-attribute: #2f6599;
+  --syntax-operator: #4a4a4a;
+  --syntax-invalid: #b04444;
+}
