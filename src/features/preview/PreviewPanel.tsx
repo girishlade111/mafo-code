@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Check,
   ChevronDown,
   FileCode2,
+  FileText,
+  Globe,
   Home,
   Maximize2,
   Minimize2,
@@ -21,6 +24,7 @@ import { useRuntimeStore } from '@/stores/runtime-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import type { DeviceKind, PreviewStatus, PreviewViewportMode } from '@/types';
+import { MarkdownPreview } from './MarkdownPreview';
 import { usePreviewEngine } from './usePreviewEngine';
 
 const SANDBOX =
@@ -62,9 +66,11 @@ export function PreviewPanel() {
   const workspace = useWorkspaceStore((state) => state.workspace);
   const previewBundle = useWorkspaceStore((state) => state.previewBundle);
   const missingPageState = useWorkspaceStore((state) => state.missingPageState);
+  const previewMode = useWorkspaceStore((state) => state.previewMode);
   const navigationHistory = useWorkspaceStore((state) => state.navigationHistory);
   const navigationIndex = useWorkspaceStore((state) => state.navigationIndex);
   const setActiveWebsitePage = useWorkspaceStore((state) => state.setActiveWebsitePage);
+  const setPreviewMode = useWorkspaceStore((state) => state.setPreviewMode);
   const navigateBack = useWorkspaceStore((state) => state.navigateBack);
   const navigateForward = useWorkspaceStore((state) => state.navigateForward);
   const navigateHome = useWorkspaceStore((state) => state.navigateHome);
@@ -91,6 +97,11 @@ export function PreviewPanel() {
   const [fullscreen, setFullscreen] = useState(false);
 
   const htmlPages = useMemo(() => listHtmlFiles(workspace), [workspace]);
+  const activeEditorFile = workspace.activeFileId
+    ? workspace.files[workspace.activeFileId] ?? null
+    : null;
+  const canShowMarkdown = activeEditorFile?.language === 'markdown';
+  const isMarkdownMode = previewMode === 'markdown' && canShowMarkdown && activeEditorFile !== null;
   const activePage = previewBundle.activeWebsitePageId
     ? workspace.files[previewBundle.activeWebsitePageId] ?? null
     : null;
@@ -298,271 +309,308 @@ export function PreviewPanel() {
   return (
     <section
       ref={shellRef}
-      className={`preview-shell${fullscreen && !document.fullscreenElement ? ' is-pseudo-fullscreen' : ''}${isFill ? ' is-fill-viewport' : ''}`}
-      aria-label="Live preview"
+      className={`preview-shell${fullscreen && !document.fullscreenElement ? ' is-pseudo-fullscreen' : ''}${isFill || isMarkdownMode ? ' is-fill-viewport' : ''}${isMarkdownMode ? ' is-markdown-mode' : ''}`}
+      aria-label={isMarkdownMode ? 'Markdown preview' : 'Live preview'}
     >
       <div className="preview-toolbar">
-        <div className="preview-nav-group" role="group" aria-label="Page navigation">
-          <button
-            type="button"
-            className="ui-button ui-button--icon ui-button--small"
-            aria-label="Back to previous page"
-            data-tooltip="Back"
-            data-tooltip-align="left"
-            disabled={!canGoBack}
-            onClick={() => navigateBack()}
-          >
-            <ArrowLeft size={13} strokeWidth={1.8} />
-          </button>
-          <button
-            type="button"
-            className="ui-button ui-button--icon ui-button--small"
-            aria-label="Forward to next page"
-            data-tooltip="Forward"
-            data-tooltip-align="left"
-            disabled={!canGoForward}
-            onClick={() => navigateForward()}
-          >
-            <ArrowRight size={13} strokeWidth={1.8} />
-          </button>
-          <button
-            type="button"
-            className="ui-button ui-button--icon ui-button--small"
-            aria-label="Go to entry page"
-            data-tooltip="Entry page"
-            data-tooltip-align="left"
-            disabled={!canGoHome}
-            onClick={() => navigateHome()}
-          >
-            <Home size={13} strokeWidth={1.8} />
-          </button>
-        </div>
-
-        <div className="menu-anchor preview-page-picker" ref={pageMenuRef}>
-          <button
-            type="button"
-            className="ui-button ui-button--bordered ui-button--small preview-page-trigger"
-            aria-haspopup="listbox"
-            aria-expanded={pageMenuOpen}
-            aria-label={`Current preview page: ${activePageLabel}`}
-            disabled={htmlPages.length === 0}
-            onClick={() => {
-              setPageMenuOpen((v) => !v);
-              setPresetMenuOpen(false);
-              setSizeOpen(false);
-            }}
-            title={activePageLabel}
-          >
-            <FileCode2 size={12} strokeWidth={1.8} aria-hidden="true" />
-            <span className="preview-page-trigger__text">{activePageLabel}</span>
-            <ChevronDown size={11} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-          {pageMenuOpen ? (
-            <div className="menu preview-dropdown-menu" role="listbox" aria-label="Select preview page">
-              {htmlPages.map((page) => {
-                const selected = !missingPageState && page.id === previewBundle.activeWebsitePageId;
-                return (
-                  <button
-                    key={page.id}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    className="menu__item"
-                    title={page.path}
-                    onClick={() => {
-                      setActiveWebsitePage(page.id);
-                      setPageMenuOpen(false);
-                    }}
-                  >
-                    <span className="editor-file-menu__path">{page.path}</span>
-                    {page.id === workspace.entryFileId ? (
-                      <span className="preview-page-tag">entry</span>
-                    ) : null}
-                    {selected ? <Check size={11} aria-hidden="true" /> : null}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-
-        <div className="menu-anchor" ref={presetMenuRef}>
-          <button
-            type="button"
-            className="ui-button ui-button--bordered ui-button--small preview-preset-trigger"
-            aria-haspopup="listbox"
-            aria-expanded={presetMenuOpen}
-            aria-label="Preview viewport mode"
-            onClick={() => {
-              setPresetMenuOpen((v) => !v);
-              setPageMenuOpen(false);
-              setSizeOpen(false);
-            }}
-          >
-            <KindIcon size={12} strokeWidth={1.8} aria-hidden="true" />
-            <span className="preview-preset-trigger__text">{viewportButtonLabel}</span>
-            <ChevronDown size={11} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-          {presetMenuOpen ? (
-            <div className="menu preview-dropdown-menu" role="listbox" aria-label="Preview viewport presets">
+        {!isMarkdownMode ? (
+          <>
+            <div className="preview-nav-group" role="group" aria-label="Page navigation">
               <button
                 type="button"
-                role="option"
-                aria-selected={isFill}
-                className="menu__item"
-                onClick={() => applyPreset('fill')}
+                className="ui-button ui-button--icon ui-button--small"
+                aria-label="Back to previous page"
+                data-tooltip="Back"
+                data-tooltip-align="left"
+                disabled={!canGoBack}
+                onClick={() => navigateBack()}
               >
-                <span className="editor-file-menu__path">Fill viewport (responsive)</span>
-                {isFill ? <Check size={11} aria-hidden="true" /> : null}
+                <ArrowLeft size={13} strokeWidth={1.8} />
               </button>
-              <div className="menu__separator" role="separator" />
-              {PREVIEW_PRESETS.map((item) => {
-                const selected = !isFill && preset?.id === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    className="menu__item"
-                    onClick={() => applyPreset(item.id)}
-                  >
-                    <span className="editor-file-menu__path">{item.label}</span>
-                    {selected ? <Check size={11} aria-hidden="true" /> : null}
-                  </button>
-                );
-              })}
               <button
                 type="button"
-                role="option"
-                aria-selected={!isFill && !preset}
-                className="menu__item"
-                onClick={() => applyPreset('custom')}
+                className="ui-button ui-button--icon ui-button--small"
+                aria-label="Forward to next page"
+                data-tooltip="Forward"
+                data-tooltip-align="left"
+                disabled={!canGoForward}
+                onClick={() => navigateForward()}
               >
-                <span className="editor-file-menu__path">
-                  Custom ({width} × {height})
-                </span>
-                {!isFill && !preset ? <Check size={11} aria-hidden="true" /> : null}
+                <ArrowRight size={13} strokeWidth={1.8} />
+              </button>
+              <button
+                type="button"
+                className="ui-button ui-button--icon ui-button--small"
+                aria-label="Go to entry page"
+                data-tooltip="Entry page"
+                data-tooltip-align="left"
+                disabled={!canGoHome}
+                onClick={() => navigateHome()}
+              >
+                <Home size={13} strokeWidth={1.8} />
               </button>
             </div>
-          ) : null}
-        </div>
 
-        <div className="preview-toolbar__size">
-          <button
-            type="button"
-            className="ui-button ui-button--icon ui-button--small"
-            aria-label="Custom preview size"
-            aria-expanded={sizeOpen}
-            data-tooltip="Custom size"
-            onClick={() => {
-              setSizeOpen((value) => !value);
-              setPageMenuOpen(false);
-              setPresetMenuOpen(false);
-            }}
-          >
-            <SlidersHorizontal size={13} strokeWidth={1.8} />
-          </button>
-          {sizeOpen ? (
-            <div className="size-popover" role="dialog" aria-label="Custom preview dimensions">
-              <div className="size-popover__row">
-                <span className="size-popover__label">Fill viewport</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={isFill}
-                  aria-label="Fill available viewport"
-                  className="switch"
-                  onClick={() => setViewportMode(isFill ? 'fixed' : 'fill')}
-                />
-              </div>
-              <div className="size-popover__row">
-                <label className="size-popover__label" htmlFor="preview-width">
-                  Width
-                </label>
-                <input
-                  id="preview-width"
-                  className="ui-input ui-input--number"
-                  type="number"
-                  min={PREVIEW_SIZE_LIMITS.minWidth}
-                  max={PREVIEW_SIZE_LIMITS.maxWidth}
-                  value={draftWidth}
-                  onChange={(event) => setDraftWidth(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') applyCustomSize();
-                  }}
-                />
-              </div>
-              <div className="size-popover__row">
-                <label className="size-popover__label" htmlFor="preview-height">
-                  Height
-                </label>
-                <input
-                  id="preview-height"
-                  className="ui-input ui-input--number"
-                  type="number"
-                  min={PREVIEW_SIZE_LIMITS.minHeight}
-                  max={PREVIEW_SIZE_LIMITS.maxHeight}
-                  value={draftHeight}
-                  onChange={(event) => setDraftHeight(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') applyCustomSize();
-                  }}
-                />
-              </div>
-              <div className="size-popover__row">
-                <span className="size-popover__label">Fit to available space</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={fitPreview}
-                  aria-label="Fit preview to available space"
-                  className="switch"
-                  onClick={() => update({ fitPreview: !fitPreview })}
-                />
-              </div>
-              <div className="size-popover__row">
-                <span className="size-popover__label" />
-                <button
-                  type="button"
-                  className="ui-button ui-button--bordered ui-button--small"
-                  onClick={applyCustomSize}
-                >
-                  Apply size
-                </button>
-              </div>
+            <div className="menu-anchor preview-page-picker" ref={pageMenuRef}>
+              <button
+                type="button"
+                className="ui-button ui-button--bordered ui-button--small preview-page-trigger"
+                aria-haspopup="listbox"
+                aria-expanded={pageMenuOpen}
+                aria-label={`Current preview page: ${activePageLabel}`}
+                disabled={htmlPages.length === 0}
+                onClick={() => {
+                  setPageMenuOpen((v) => !v);
+                  setPresetMenuOpen(false);
+                  setSizeOpen(false);
+                }}
+                title={activePageLabel}
+              >
+                <FileCode2 size={12} strokeWidth={1.8} aria-hidden="true" />
+                <span className="preview-page-trigger__text">{activePageLabel}</span>
+                <ChevronDown size={11} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+              {pageMenuOpen ? (
+                <div className="menu preview-dropdown-menu" role="listbox" aria-label="Select preview page">
+                  {htmlPages.map((page) => {
+                    const selected = !missingPageState && page.id === previewBundle.activeWebsitePageId;
+                    return (
+                      <button
+                        key={page.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className="menu__item"
+                        title={page.path}
+                        onClick={() => {
+                          setActiveWebsitePage(page.id);
+                          setPageMenuOpen(false);
+                        }}
+                      >
+                        <span className="editor-file-menu__path">{page.path}</span>
+                        {page.id === workspace.entryFileId ? (
+                          <span className="preview-page-tag">entry</span>
+                        ) : null}
+                        {selected ? <Check size={11} aria-hidden="true" /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
-          ) : null}
-        </div>
 
-        {!isFill ? (
+            <div className="menu-anchor" ref={presetMenuRef}>
+              <button
+                type="button"
+                className="ui-button ui-button--bordered ui-button--small preview-preset-trigger"
+                aria-haspopup="listbox"
+                aria-expanded={presetMenuOpen}
+                aria-label="Preview viewport mode"
+                onClick={() => {
+                  setPresetMenuOpen((v) => !v);
+                  setPageMenuOpen(false);
+                  setSizeOpen(false);
+                }}
+              >
+                <KindIcon size={12} strokeWidth={1.8} aria-hidden="true" />
+                <span className="preview-preset-trigger__text">{viewportButtonLabel}</span>
+                <ChevronDown size={11} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+              {presetMenuOpen ? (
+                <div className="menu preview-dropdown-menu" role="listbox" aria-label="Preview viewport presets">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isFill}
+                    className="menu__item"
+                    onClick={() => applyPreset('fill')}
+                  >
+                    <span className="editor-file-menu__path">Fill viewport (responsive)</span>
+                    {isFill ? <Check size={11} aria-hidden="true" /> : null}
+                  </button>
+                  <div className="menu__separator" role="separator" />
+                  {PREVIEW_PRESETS.map((item) => {
+                    const selected = !isFill && preset?.id === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className="menu__item"
+                        onClick={() => applyPreset(item.id)}
+                      >
+                        <span className="editor-file-menu__path">{item.label}</span>
+                        {selected ? <Check size={11} aria-hidden="true" /> : null}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={!isFill && !preset}
+                    className="menu__item"
+                    onClick={() => applyPreset('custom')}
+                  >
+                    <span className="editor-file-menu__path">
+                      Custom ({width} × {height})
+                    </span>
+                    {!isFill && !preset ? <Check size={11} aria-hidden="true" /> : null}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="preview-toolbar__size">
+              <button
+                type="button"
+                className="ui-button ui-button--icon ui-button--small"
+                aria-label="Custom preview size"
+                aria-expanded={sizeOpen}
+                data-tooltip="Custom size"
+                onClick={() => {
+                  setSizeOpen((value) => !value);
+                  setPageMenuOpen(false);
+                  setPresetMenuOpen(false);
+                }}
+              >
+                <SlidersHorizontal size={13} strokeWidth={1.8} />
+              </button>
+              {sizeOpen ? (
+                <div className="size-popover" role="dialog" aria-label="Custom preview dimensions">
+                  <div className="size-popover__row">
+                    <span className="size-popover__label">Fill viewport</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={isFill}
+                      aria-label="Fill available viewport"
+                      className="switch"
+                      onClick={() => setViewportMode(isFill ? 'fixed' : 'fill')}
+                    />
+                  </div>
+                  <div className="size-popover__row">
+                    <label className="size-popover__label" htmlFor="preview-width">
+                      Width
+                    </label>
+                    <input
+                      id="preview-width"
+                      className="ui-input ui-input--number"
+                      type="number"
+                      min={PREVIEW_SIZE_LIMITS.minWidth}
+                      max={PREVIEW_SIZE_LIMITS.maxWidth}
+                      value={draftWidth}
+                      onChange={(event) => setDraftWidth(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') applyCustomSize();
+                      }}
+                    />
+                  </div>
+                  <div className="size-popover__row">
+                    <label className="size-popover__label" htmlFor="preview-height">
+                      Height
+                    </label>
+                    <input
+                      id="preview-height"
+                      className="ui-input ui-input--number"
+                      type="number"
+                      min={PREVIEW_SIZE_LIMITS.minHeight}
+                      max={PREVIEW_SIZE_LIMITS.maxHeight}
+                      value={draftHeight}
+                      onChange={(event) => setDraftHeight(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') applyCustomSize();
+                      }}
+                    />
+                  </div>
+                  <div className="size-popover__row">
+                    <span className="size-popover__label">Fit to available space</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={fitPreview}
+                      aria-label="Fit preview to available space"
+                      className="switch"
+                      onClick={() => update({ fitPreview: !fitPreview })}
+                    />
+                  </div>
+                  <div className="size-popover__row">
+                    <span className="size-popover__label" />
+                    <button
+                      type="button"
+                      className="ui-button ui-button--bordered ui-button--small"
+                      onClick={applyCustomSize}
+                    >
+                      Apply size
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {!isFill ? (
+              <button
+                type="button"
+                className={`ui-button ui-button--small${fitPreview ? ' is-active' : ''}`}
+                aria-pressed={fitPreview}
+                onClick={() => update({ fitPreview: !fitPreview })}
+                data-tooltip="Scale the preview to fit"
+              >
+                {Math.round(scale * 100)}%
+              </button>
+            ) : null}
+          </>
+        ) : (
+          <div className="preview-md-indicator" title={activeEditorFile.path}>
+            <FileText size={12} strokeWidth={1.8} aria-hidden="true" />
+            <span className="preview-md-indicator__name">{activeEditorFile.path}</span>
+            <span className="preview-page-tag">Markdown</span>
+          </div>
+        )}
+
+        {canShowMarkdown ? (
           <button
             type="button"
-            className={`ui-button ui-button--small${fitPreview ? ' is-active' : ''}`}
-            aria-pressed={fitPreview}
-            onClick={() => update({ fitPreview: !fitPreview })}
-            data-tooltip="Scale the preview to fit"
+            className={`ui-button ui-button--bordered ui-button--small preview-md-toggle${isMarkdownMode ? ' is-active' : ''}`}
+            aria-pressed={isMarkdownMode}
+            data-tooltip={isMarkdownMode ? 'Show Website Preview' : 'Show Markdown Preview'}
+            onClick={() => setPreviewMode(isMarkdownMode ? 'website' : 'markdown')}
           >
-            {Math.round(scale * 100)}%
+            {isMarkdownMode ? (
+              <>
+                <Globe size={12} strokeWidth={1.8} aria-hidden="true" />
+                <span>Show Website Preview</span>
+              </>
+            ) : (
+              <>
+                <BookOpen size={12} strokeWidth={1.8} aria-hidden="true" />
+                <span>Show Markdown Preview</span>
+              </>
+            )}
           </button>
         ) : null}
 
         <span className="preview-toolbar__spacer" />
 
-        <span className="preview-status" data-status={status} aria-live="polite">
-          <span className="preview-status__dot" aria-hidden="true" />
-          {STATUS_LABEL[status]}
-        </span>
+        {!isMarkdownMode ? (
+          <>
+            <span className="preview-status" data-status={status} aria-live="polite">
+              <span className="preview-status__dot" aria-hidden="true" />
+              {STATUS_LABEL[status]}
+            </span>
 
-        <button
-          type="button"
-          className="ui-button ui-button--icon ui-button--small"
-          aria-label="Reload preview"
-          data-tooltip="Reload preview (Ctrl+Enter)"
-          onClick={reload}
-        >
-          <RefreshCw size={13} strokeWidth={1.8} />
-        </button>
+            <button
+              type="button"
+              className="ui-button ui-button--icon ui-button--small"
+              aria-label="Reload preview"
+              data-tooltip="Reload preview (Ctrl+Enter)"
+              onClick={reload}
+            >
+              <RefreshCw size={13} strokeWidth={1.8} />
+            </button>
+          </>
+        ) : null}
+
         <button
           type="button"
           className="ui-button ui-button--icon ui-button--small"
@@ -574,27 +622,36 @@ export function PreviewPanel() {
         </button>
       </div>
 
-      {previewBundle.unsupportedNotices.length > 0 && hasRenderablePreview ? (
+      {!isMarkdownMode && previewBundle.unsupportedNotices.length > 0 && hasRenderablePreview ? (
         <div className="preview-notice" role="status">
           {previewBundle.unsupportedNotices.join(' · ')}
         </div>
       ) : null}
 
       <div ref={canvasRef} className="preview-canvas">
-        {!hasRenderablePreview ? (
+        {isMarkdownMode ? (
+          <MarkdownPreview file={activeEditorFile} fullscreen={fullscreen} />
+        ) : null}
+
+        {!isMarkdownMode && !hasRenderablePreview ? (
           <div className="preview-empty" role="status">
             <div className="preview-empty__title">No HTML entry page</div>
             <p className="preview-empty__text">
-              Create or import an HTML file to preview the workspace.
+              {canShowMarkdown
+                ? 'Select Show Markdown Preview above to render the active Markdown document, or import/create an HTML page for website preview.'
+                : 'Create or import an HTML file to preview the workspace.'}
             </p>
           </div>
-        ) : (
+        ) : null}
+
+        {hasRenderablePreview ? (
           <div
             className="preview-stage"
+            hidden={isMarkdownMode}
             style={
               isFill
-                ? { width: '100%', height: '100%', margin: 0 }
-                : { width: width * scale, height: height * scale }
+                ? { width: '100%', height: '100%', margin: 0, display: isMarkdownMode ? 'none' : undefined }
+                : { width: width * scale, height: height * scale, display: isMarkdownMode ? 'none' : undefined }
             }
           >
             <iframe
@@ -622,7 +679,7 @@ export function PreviewPanel() {
               </span>
             ) : null}
           </div>
-        )}
+        ) : null}
       </div>
     </section>
   );
