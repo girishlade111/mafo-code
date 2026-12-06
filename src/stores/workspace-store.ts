@@ -1629,6 +1629,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
           projects: await listProjects(),
           ...present(repaired, assetsMap),
           ...initialNavState(repaired),
+          previewMode: 'website',
           saveStatus: 'saved',
           saveError: null,
           saveErrorKind: null,
@@ -1646,6 +1647,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       projects,
       ...present(empty, {}),
       ...initialNavState(empty),
+      previewMode: 'website',
       saveStatus: 'idle',
       saveError: null,
       saveErrorKind: null,
@@ -1672,6 +1674,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       projects: [],
       ...present(empty, {}),
       ...initialNavState(empty),
+      previewMode: 'website',
       saveStatus: 'idle',
       saveError: null,
       saveErrorKind: null,
@@ -1686,6 +1689,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     set({
       ...present(repaired, state.assets),
       ...initialNavState(repaired),
+      previewMode: 'website',
       activeProject: syncActiveProjectMeta(state.activeProject, repaired, state.assets),
     });
   },
@@ -1704,6 +1708,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       activeProject: nextProject,
       ...present(fresh, {}),
       ...initialNavState(fresh),
+      previewMode: 'website',
       saveStatus: state.persistenceEnabled ? 'saving' : state.saveStatus,
     });
     await get().saveNow({ explicit: true, projectId });
