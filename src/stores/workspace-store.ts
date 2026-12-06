@@ -69,15 +69,78 @@ import {
 } from '@/services/storage/asset-repository';
 import { CURRENT_SCHEMA_VERSION } from '@/services/project/virtual-filesystem';
 import { runtimeAssetRegistry } from '@/services/runtime/asset-registry';
+import {
+  broadcastTabSync,
+  subscribeTabSync,
+  type TabSyncMessage,
+} from '@/services/storage/tab-sync';
 import { cancelPendingAutosave, flushPendingAutosave } from '@/hooks/useAutosave';
+import { notify } from '@/stores/notification-store';
 import { createId } from '@/utils/id';
 
 const deletedProjectIds = new Set<string>();
 const inFlightSaves = new Map<string, number>();
+let tabSyncUnsubscribe: (() => void) | null = null;
+let lastNotifiedRemoteSaveAt = 0;
 
 export function resetWorkspaceRuntimeGuards(): void {
   deletedProjectIds.clear();
   inFlightSaves.clear();
+  lastNotifiedRemoteSaveAt = 0;
+}
+
+export function handleRemoteTabMessage(message: TabSyncMessage): void {
+  const state = useWorkspaceStore.getState();
+  if (message.type === 'project-deleted') {
+    deletedProjectIds.add(message.projectId);
+    cancelPendingAutosave(message.projectId);
+    void state.refreshProjects();
+    if (state.activeProject?.id === message.projectId) {
+      useWorkspaceStore.setState({
+        persistenceEnabled: false,
+        saveStatus: 'error',
+        saveError: 'This project was deleted in another browser tab. Export a ZIP or save as a new project to keep your edits.',
+      });
+      notify(
+        'warning',
+        'Current project was deleted in another browser tab. Export a ZIP to keep your work.',
+      );
+    }
+    return;
+  }
+
+  if (message.type === 'all-projects-deleted') {
+    for (const p of state.projects) deletedProjectIds.add(p.id);
+    if (state.activeProject) deletedProjectIds.add(state.activeProject.id);
+    cancelPendingAutosave();
+    if (state.activeProject) {
+      useWorkspaceStore.setState({
+        projects: [],
+        persistenceEnabled: false,
+        saveStatus: 'error',
+        saveError: 'Saved projects were cleared in another browser tab. Export a ZIP to keep this workspace.',
+      });
+      notify('warning', 'Saved projects were cleared in another tab. Export a ZIP to keep this workspace.');
+    } else {
+      useWorkspaceStore.setState({ projects: [] });
+    }
+    return;
+  }
+
+  if (message.type === 'project-saved') {
+    void state.refreshProjects();
+    if (
+      state.activeProject?.id === message.projectId &&
+      message.updatedAt > (state.lastSavedAt ?? 0) &&
+      message.updatedAt > lastNotifiedRemoteSaveAt
+    ) {
+      lastNotifiedRemoteSaveAt = message.updatedAt;
+      notify(
+        'warning',
+        'This project was updated in another browser tab. Save or reopen to avoid overwriting newer edits.',
+      );
+    }
+  }
 }
 
 interface WorkspaceState {
@@ -277,6 +340,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   lastSavedAt: null,
 
   hydrate: () => {
+    if (!tabSyncUnsubscribe) {
+      tabSyncUnsubscribe = subscribeTabSync(handleRemoteTabMessage);
+    }
     if (hydrationPromise) return hydrationPromise;
     hydrationPromise = (async () => {
       const result = await loadInitialProject();
@@ -1608,6 +1674,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     cancelPendingAutosave(projectId);
     runtimeAssetRegistry.cleanupProject(projectId);
     await deleteProjectRecord(projectId);
+    broadcastTabSync({ type: 'project-deleted', projectId });
 
     const state = get();
     const projects = await listProjects();
@@ -1667,6 +1734,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     cancelPendingAutosave();
     runtimeAssetRegistry.disposeAll();
     await deleteAllProjectRecords();
+    broadcastTabSync({ type: 'all-projects-deleted' });
 
     const empty = createEmptyWorkspace(Date.now(), '');
     set({
@@ -1762,6 +1830,11 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         persistenceEnabled: true,
         saveError: null,
         saveErrorKind: null,
+      });
+      broadcastTabSync({
+        type: 'project-saved',
+        projectId: targetProjectId,
+        updatedAt: savedProject.updatedAt,
       });
       return true;
     } catch (error) {
