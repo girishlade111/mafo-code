@@ -98,10 +98,20 @@ export type ProblemOrigin =
   | 'resource'
   | 'application';
 
+export type ProblemSourceCategory =
+  | 'project-runtime'
+  | 'project-resource'
+  | 'browser-extension'
+  | 'sandbox-compatibility'
+  | 'runtime-internal'
+  | 'external-library'
+  | 'unknown';
+
 export interface Problem {
   id: string;
   severity: ProblemSeverity;
   origin: ProblemOrigin;
+  sourceCategory?: ProblemSourceCategory;
   sourceLabel: string;
   file: string | null;
   line?: number;

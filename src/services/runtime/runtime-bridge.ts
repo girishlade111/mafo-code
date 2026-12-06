@@ -306,7 +306,7 @@ export function createRuntimeBridgeScript(
   }
 
   function replaceAssetTokensInCss(templateText) {
-    return String(templateText).replace(/__CC_ASSET__:([^"')\\s]+)/g, function (_, tokenBody) {
+    return String(templateText).replace(/__CC_ASSET__:([^"')]+)/g, function (_, tokenBody) {
       var hashIdx = tokenBody.indexOf("#");
       var path = hashIdx >= 0 ? tokenBody.slice(0, hashIdx) : tokenBody;
       var fragment = hashIdx >= 0 ? tokenBody.slice(hashIdx) : "";
@@ -416,7 +416,11 @@ export function createRuntimeBridgeScript(
     var tag = el && el.tagName ? String(el.tagName).toUpperCase() : "";
     if (attrName === "href" && (tag === "A" || tag === "AREA")) return value;
     var parsed = resolveVirtualPath(value, CURRENT_PAGE_PATH);
-    if (!parsed || !knownAssetSet[parsed.path]) return value;
+    if (!parsed) return value;
+    if (!knownAssetSet[parsed.path]) {
+      post("missing-resource", { tag: tag.toLowerCase() || "asset", path: parsed.path });
+      return "data:,";
+    }
     if (blobUrlByPath[parsed.path]) {
       return blobUrlByPath[parsed.path] + parsed.fragment;
     }
@@ -447,7 +451,12 @@ export function createRuntimeBridgeScript(
         set: function (value) {
           var str = String(value == null ? "" : value);
           var parsed = resolveVirtualPath(str, CURRENT_PAGE_PATH);
-          if (parsed && knownAssetSet[parsed.path]) {
+          if (parsed) {
+            if (!knownAssetSet[parsed.path]) {
+              post("missing-resource", { tag: String(this.tagName || "asset").toLowerCase(), path: parsed.path });
+              desc.set.call(this, "data:,");
+              return;
+            }
             if (blobUrlByPath[parsed.path]) {
               desc.set.call(this, blobUrlByPath[parsed.path] + parsed.fragment);
               return;
@@ -492,7 +501,7 @@ export function createRuntimeBridgeScript(
           return node;
         }
       }
-      node = node.parentNode;
+      node = node.parentNode || node.host || null;
     }
     return null;
   }
@@ -560,6 +569,20 @@ export function createRuntimeBridgeScript(
     if (!anchor) return;
     if (handledEvents) handledEvents.add(event);
     handleAnchorAction(anchor, event);
+  }, false);
+
+  window.addEventListener("auxclick", function (event) {
+    if (event.button !== 1) return;
+    var anchor = findClosestAnchor(event.target);
+    if (!anchor) return;
+    var rawHref = anchor.getAttribute("href");
+    if (!rawHref) return;
+    var trimmed = rawHref.trim();
+    if (!trimmed || trimmed.charAt(0) === "#" || isExternalUrl(trimmed) || isDataOrBlobUrl(trimmed) || isUnsafeScheme(trimmed)) {
+      return;
+    }
+    event.preventDefault();
+    post("navigate", { href: trimmed, replace: false });
   }, false);
 
   document.addEventListener("submit", function (event) {
@@ -820,11 +843,7 @@ export function createRuntimeBridgeScript(
 
   function onDomInteractiveOrComplete() {
     hydrateDomAssets();
-    if (checkAllReferencedAssetsHydrated()) {
-      setTimeout(notifyReady, 0);
-    } else {
-      setTimeout(notifyReady, 450);
-    }
+    setTimeout(notifyReady, 0);
   }
 
   if (document.readyState === "complete" || document.readyState === "interactive") {
@@ -832,6 +851,6 @@ export function createRuntimeBridgeScript(
   } else {
     document.addEventListener("DOMContentLoaded", onDomInteractiveOrComplete);
   }
-  setTimeout(notifyReady, 1200);
+  setTimeout(notifyReady, 800);
 })();`;
 }

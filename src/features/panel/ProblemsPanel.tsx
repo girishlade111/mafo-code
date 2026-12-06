@@ -31,7 +31,13 @@ function ProblemRow({ problem }: { problem: Problem }) {
       ? `${targetFile.path}:${problem.line}${problem.column ? `:${problem.column}` : ''}`
       : targetFile
         ? targetFile.path
-        : 'Preview';
+        : problem.sourceCategory === 'browser-extension'
+          ? 'Browser extension'
+          : problem.sourceCategory === 'external-library'
+            ? 'External script'
+            : problem.sourceCategory === 'unknown'
+              ? 'Unknown source'
+              : 'Preview';
 
   const open = () => {
     if (!targetFile) return;
@@ -47,7 +53,13 @@ function ProblemRow({ problem }: { problem: Problem }) {
       data-severity={problem.severity}
       onClick={open}
       disabled={!targetFile}
-      title={targetFile ? `Open ${location}` : 'This problem is reported by the preview runtime.'}
+      title={
+        targetFile
+          ? `Open ${location}`
+          : problem.sourceCategory === 'browser-extension'
+            ? 'Reported by a browser extension outside project source code.'
+            : 'This problem is reported by the preview runtime.'
+      }
     >
       <span className="problem-row__icon">
         <Icon size={12} strokeWidth={1.9} aria-hidden="true" />
@@ -59,10 +71,11 @@ function ProblemRow({ problem }: { problem: Problem }) {
           {problem.approximateLocation ? ' · approximate' : ''}
           {' · '}
           {problem.sourceLabel}
+          {problem.line && !targetFile ? ` · Ln ${problem.line}${problem.column ? `:${problem.column}` : ''}` : ''}
         </span>
         {problem.detail ? <span className="problem-row__detail">{problem.detail}</span> : null}
       </span>
-      <span className="problem-row__source">{problem.origin}</span>
+      <span className="problem-row__source">{problem.sourceCategory ?? problem.origin}</span>
     </button>
   );
 }

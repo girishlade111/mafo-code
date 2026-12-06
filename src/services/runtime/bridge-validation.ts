@@ -92,6 +92,11 @@ export interface HistoryStateMessage extends BaseMessage {
   payload: { mode: 'push' | 'replace'; url: string };
 }
 
+export interface MissingResourceMessage extends BaseMessage {
+  type: 'missing-resource';
+  payload: { tag: string; path: string };
+}
+
 export type ValidatedRuntimeMessage =
   | ConsoleMessage
   | ConsoleClearMessage
@@ -107,7 +112,8 @@ export type ValidatedRuntimeMessage =
   | FetchResourceMessage
   | AssetsRequestMessage
   | UnsupportedCapabilityMessage
-  | HistoryStateMessage;
+  | HistoryStateMessage
+  | MissingResourceMessage;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -284,6 +290,17 @@ export function parseRuntimeMessage(raw: unknown): ValidatedRuntimeMessage | nul
         revision,
         type,
         payload: { mode, url },
+      };
+    }
+    case 'missing-resource': {
+      const tag = text(payload.tag, 24);
+      const path = text(payload.path, 2_000);
+      if (tag === null || path === null) return null;
+      return {
+        instanceId,
+        revision,
+        type,
+        payload: { tag, path },
       };
     }
     default:
