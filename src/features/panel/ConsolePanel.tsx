@@ -78,6 +78,11 @@ function ConsoleRow({ entry }: { entry: LogEntry }) {
             ),
           )}
         </span>
+        {entry.repeatCount && entry.repeatCount > 1 ? (
+          <span className="console-row__repeat" title={`Repeated ${entry.repeatCount} times`}>
+            ×{entry.repeatCount}
+          </span>
+        ) : null}
         {entry.stack ? (
           <details className="console-arg">
             <summary>Stack trace</summary>

@@ -83,6 +83,7 @@ function ProblemRow({ problem }: { problem: Problem }) {
 export function ProblemsPanel() {
   const staticProblems = useDiagnosticsStore((state) => state.staticProblems);
   const runtimeProblems = useDiagnosticsStore((state) => state.runtimeProblems);
+  const markdownProblems = useDiagnosticsStore((state) => state.markdownProblems);
   const files = useWorkspaceStore((state) => state.workspace.files);
   const [filter, setFilter] = useState<ProblemFilter>('all');
 
@@ -91,8 +92,9 @@ export function ProblemsPanel() {
       [
         ...staticProblems.filter((problem) => !problem.file || Boolean(files[problem.file])),
         ...runtimeProblems,
+        ...markdownProblems.filter((problem) => !problem.file || Boolean(files[problem.file])),
       ].sort((a, b) => severityRank(a.severity) - severityRank(b.severity)),
-    [staticProblems, runtimeProblems, files],
+    [staticProblems, runtimeProblems, markdownProblems, files],
   );
 
   const errors = all.filter((problem) => problem.severity === 'error').length;
