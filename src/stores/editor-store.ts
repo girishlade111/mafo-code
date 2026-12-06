@@ -1,23 +1,19 @@
 import { create } from 'zustand';
-import type { EditorPosition, NavigationRequest, SourceFileId } from '@/types';
+import type { EditorPosition, NavigationRequest } from '@/types';
 
 interface EditorState {
   position: EditorPosition;
   navigation: NavigationRequest | null;
-  mobileCursor: Record<SourceFileId, EditorPosition>;
+  mobileCursor: Record<string, EditorPosition>;
   setPosition: (position: EditorPosition) => void;
-  requestNavigation: (file: SourceFileId, line: number, column?: number) => void;
-  setMobileCursor: (file: SourceFileId, position: EditorPosition) => void;
+  requestNavigation: (file: string, line: number, column?: number) => void;
+  setMobileCursor: (file: string, position: EditorPosition) => void;
 }
 
 export const useEditorStore = create<EditorState>()((set) => ({
   position: { line: 1, column: 1 },
   navigation: null,
-  mobileCursor: {
-    html: { line: 1, column: 1 },
-    css: { line: 1, column: 1 },
-    js: { line: 1, column: 1 },
-  },
+  mobileCursor: {},
   setPosition: (position) => set({ position }),
   requestNavigation: (file, line, column = 1) =>
     set((state) => ({

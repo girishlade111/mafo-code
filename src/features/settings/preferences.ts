@@ -1,6 +1,5 @@
 import { DEFAULT_PREVIEW_PRESET, PREVIEW_PRESETS } from '@/constants/presets';
-import type { PanelTab, SourceFileId, ThemeName } from '@/types';
-import { isSourceFileId } from '@/constants/files';
+import type { PanelTab, ThemeName } from '@/types';
 
 export type EditorFontFamily = 'jetbrains' | 'cascadia' | 'consolas' | 'monospace';
 
@@ -20,7 +19,7 @@ export const FONT_FAMILY_STACKS: Record<EditorFontFamily, string> = {
 
 export interface Preferences {
   theme: ThemeName;
-  activeFile: SourceFileId;
+  activeFile: string;
   fontSize: number;
   fontFamily: EditorFontFamily;
   tabSize: number;
@@ -47,7 +46,7 @@ export interface Preferences {
 
 export const DEFAULT_PREFERENCES: Preferences = {
   theme: 'dark',
-  activeFile: 'html',
+  activeFile: '',
   fontSize: 13,
   fontFamily: 'jetbrains',
   tabSize: 2,
@@ -98,7 +97,8 @@ export function sanitizePreferences(input: unknown): Preferences {
   const tabSize = asFiniteNumber(raw.tabSize);
 
   const theme: ThemeName = raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : 'dark';
-  const activeFile = isSourceFileId(raw.activeFile) ? raw.activeFile : 'html';
+  const activeFile =
+    typeof raw.activeFile === 'string' && raw.activeFile.length > 0 ? raw.activeFile : '';
   const panelTab = PANEL_TABS.includes(raw.panelTab as PanelTab)
     ? (raw.panelTab as PanelTab)
     : 'console';

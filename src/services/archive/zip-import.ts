@@ -1,8 +1,24 @@
 import JSZip from 'jszip';
-import type { ImportCandidate, ImportResult, SourceFileId } from '@/types';
-import { ZIP_LIMITS, ZipImportError, classifyExtension, isIgnoredArchivePath, isUnsafeArchivePath, decodeSource, looksBinary, finalizeImport } from './source-import';
+import type { ImportCandidate, ImportResult } from '@/types';
+import { projectBasename } from '@/services/project/project-paths';
+import {
+  ZIP_LIMITS,
+  ZipImportError,
+  classifyExtension,
+  isIgnoredArchivePath,
+  isUnsafeArchivePath,
+  decodeSource,
+  looksBinary,
+  finalizeImport,
+} from './source-import';
 
-export { ZIP_LIMITS, ZipImportError, classifyExtension, isIgnoredArchivePath, isUnsafeArchivePath, normalizeHtmlReferences, buildImportedSources } from './source-import';
+export {
+  ZIP_LIMITS,
+  ZipImportError,
+  classifyExtension,
+  isIgnoredArchivePath,
+  isUnsafeArchivePath,
+} from './source-import';
 
 function readBounded(entry: JSZip.JSZipObject, limit: number, signal?: AbortSignal): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
@@ -67,7 +83,8 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
   }
 
   const warnings: string[] = [];
-  const candidates: Record<SourceFileId, ImportCandidate[]> = { html: [], css: [], js: [] };
+  const candidates: ImportCandidate[] = [];
+  const seenPaths = new Set<string>();
   let ignoredCount = 0;
   let totalBytes = 0;
   let unsafeCount = 0;
@@ -85,14 +102,22 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
       ignoredCount += 1;
       continue;
     }
-    const id = classifyExtension(path);
-    if (!id) {
+    const language = classifyExtension(path);
+    if (!language) {
+      ignoredCount += 1;
+      continue;
+    }
+    if (seenPaths.has(path)) {
       ignoredCount += 1;
       continue;
     }
 
     try {
-      const bytes = await readBounded(entry, Math.min(ZIP_LIMITS.maxSourceFileBytes, ZIP_LIMITS.maxDecompressedBytes - totalBytes), signal);
+      const bytes = await readBounded(
+        entry,
+        Math.min(ZIP_LIMITS.maxSourceFileBytes, ZIP_LIMITS.maxDecompressedBytes - totalBytes),
+        signal,
+      );
       totalBytes += bytes.byteLength;
       if (totalBytes > ZIP_LIMITS.maxDecompressedBytes) {
         throw new ZipImportError(
@@ -112,11 +137,12 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
         ignoredCount += 1;
         continue;
       }
-      const segments = path.replace(/\\/g, '/').split('/');
-      candidates[id].push({
+      seenPaths.add(path);
+      candidates.push({
         path,
-        name: segments[segments.length - 1] ?? path,
+        name: projectBasename(path),
         content,
+        language,
         size: bytes.byteLength,
         origin: 'zip',
       });

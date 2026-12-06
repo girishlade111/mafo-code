@@ -1,28 +1,41 @@
 import { useEffect, useRef } from 'react';
-import { SOURCE_FILE_MAP, SOURCE_FILES } from '@/constants/files';
-import type { EditorPosition, NavigationRequest, Problem, SourceFileId, SourceFiles, ThemeName } from '@/types';
+import type {
+  EditorPosition,
+  NavigationRequest,
+  Problem,
+  ProjectFile,
+  ThemeName,
+} from '@/types';
 import { FONT_FAMILY_STACKS, type Preferences } from '@/features/settings/preferences';
+import { LANGUAGE_LABEL, MONACO_LANGUAGE } from '@/services/project/project-types';
 import { configureMonaco, monaco, MONACO_THEME } from './monaco-setup';
 
 interface MonacoEditorProps {
-  sources: SourceFiles;
-  activeFile: SourceFileId;
+  files: ProjectFile[];
+  activeFileId: string;
   theme: ThemeName;
   settings: Pick<
     Preferences,
     'fontSize' | 'fontFamily' | 'tabSize' | 'wordWrap' | 'lineNumbers' | 'minimap' | 'autoCloseBrackets' | 'autoIndent'
   >;
   navigation: NavigationRequest | null;
-  onChange: (file: SourceFileId, value: string) => void;
+  onChange: (fileId: string, value: string) => void;
   onCursorChange: (position: EditorPosition) => void;
   onProblems: (problems: Problem[]) => void;
 }
 
-const MODEL_URIS: Record<SourceFileId, string> = {
-  html: 'file:///index.html',
-  css: 'file:///style.css',
-  js: 'file:///script.js',
-};
+type ModelRegistry = Map<string, monaco.editor.ITextModel>;
+
+function encodeProjectPath(path: string): string {
+  return path
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
+function modelUri(path: string): string {
+  return `file:///project/${encodeProjectPath(path)}`;
+}
 
 function markerSeverityToProblem(severity: number): Problem['severity'] {
   if (severity >= monaco.MarkerSeverity.Error) return 'error';
@@ -30,19 +43,20 @@ function markerSeverityToProblem(severity: number): Problem['severity'] {
   return 'info';
 }
 
-function collectProblems(models: Record<SourceFileId, monaco.editor.ITextModel>): Problem[] {
+function collectProblems(models: ModelRegistry, files: ProjectFile[]): Problem[] {
   const problems: Problem[] = [];
-  for (const file of ['html', 'css', 'js'] as SourceFileId[]) {
-    const model = models[file];
+  for (const file of files) {
+    const model = models.get(file.id);
+    if (!model) continue;
     const markers = monaco.editor.getModelMarkers({ resource: model.uri });
     for (const marker of markers) {
       if (!marker.message) continue;
       problems.push({
-        id: `${file}:${marker.startLineNumber}:${marker.startColumn}:${marker.severity}:${marker.message}`,
+        id: `${file.id}:${marker.startLineNumber}:${marker.startColumn}:${marker.severity}:${marker.message}`,
         severity: markerSeverityToProblem(marker.severity),
         origin: 'language',
-        sourceLabel: SOURCE_FILE_MAP[file].language,
-        file,
+        sourceLabel: LANGUAGE_LABEL[file.language],
+        file: file.id,
         line: marker.startLineNumber,
         column: marker.startColumn,
         message: marker.message,
@@ -53,9 +67,16 @@ function collectProblems(models: Record<SourceFileId, monaco.editor.ITextModel>)
   return problems;
 }
 
+function findFileId(models: ModelRegistry, model: monaco.editor.ITextModel): string | null {
+  for (const [id, candidate] of models) {
+    if (candidate === model) return id;
+  }
+  return null;
+}
+
 export function MonacoEditor({
-  sources,
-  activeFile,
+  files,
+  activeFileId,
   theme,
   settings,
   navigation,
@@ -65,11 +86,13 @@ export function MonacoEditor({
 }: MonacoEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
-  const modelsRef = useRef<Record<SourceFileId, monaco.editor.ITextModel> | null>(null);
+  const modelsRef = useRef<ModelRegistry | null>(null);
+  const filesRef = useRef<ProjectFile[]>(files);
   const onChangeRef = useRef(onChange);
   const onCursorRef = useRef(onCursorChange);
   const onProblemsRef = useRef(onProblems);
 
+  filesRef.current = files;
   onChangeRef.current = onChange;
   onCursorRef.current = onCursorChange;
   onProblemsRef.current = onProblems;
@@ -79,18 +102,28 @@ export function MonacoEditor({
     const host = hostRef.current;
     if (!host) return undefined;
 
-    const models = {} as Record<SourceFileId, monaco.editor.ITextModel>;
-    for (const meta of SOURCE_FILES) {
-      const uri = monaco.Uri.parse(MODEL_URIS[meta.id]);
+    const models: ModelRegistry = new Map();
+    for (const file of filesRef.current) {
+      const uri = monaco.Uri.parse(modelUri(file.path));
       const existing = monaco.editor.getModel(uri);
-      models[meta.id] =
-        existing ?? monaco.editor.createModel(sources[meta.id], meta.monacoLanguage, uri);
+      models.set(
+        file.id,
+        existing ?? monaco.editor.createModel(file.content, MONACO_LANGUAGE[file.language], uri),
+      );
     }
     modelsRef.current = models;
 
-    const initial = models[activeFile] ?? models.html;
+    const activeModel = models.get(activeFileId) ?? models.values().next().value;
+    if (!activeModel) {
+      modelsRef.current = models;
+      return () => {
+        for (const model of models.values()) model.dispose();
+        modelsRef.current = null;
+      };
+    }
+
     const editor = monaco.editor.create(host, {
-      model: initial,
+      model: activeModel,
       theme: MONACO_THEME[theme],
       automaticLayout: true,
       fontFamily: FONT_FAMILY_STACKS[settings.fontFamily],
@@ -129,11 +162,10 @@ export function MonacoEditor({
 
     const contentSubscription = editor.onDidChangeModelContent(() => {
       const model = editor.getModel();
-      if (!model) return;
-      const entry = (Object.entries(models) as Array<[SourceFileId, monaco.editor.ITextModel]>).find(
-        ([, candidate]) => candidate === model,
-      );
-      if (entry) onChangeRef.current(entry[0], model.getValue());
+      const registry = modelsRef.current;
+      if (!model || !registry) return;
+      const fileId = findFileId(registry, model);
+      if (fileId) onChangeRef.current(fileId, model.getValue());
     });
 
     const cursorSubscription = editor.onDidChangeCursorPosition((event) => {
@@ -141,10 +173,12 @@ export function MonacoEditor({
     });
 
     const markerSubscription = monaco.editor.onDidChangeMarkers(() => {
-      onProblemsRef.current(collectProblems(models));
+      const registry = modelsRef.current;
+      if (!registry) return;
+      onProblemsRef.current(collectProblems(registry, filesRef.current));
     });
 
-    onProblemsRef.current(collectProblems(models));
+    onProblemsRef.current(collectProblems(models, filesRef.current));
 
     return () => {
       contentSubscription.dispose();
@@ -152,36 +186,78 @@ export function MonacoEditor({
       markerSubscription.dispose();
       editor.dispose();
       editorRef.current = null;
-      for (const model of Object.values(models)) {
+      for (const model of models.values()) {
         model.dispose();
       }
       modelsRef.current = null;
     };
-    // The editor is intentionally created once; settings and sources are synced below.
+    // The editor is intentionally created once; files and settings are synced below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Reconcile the model registry whenever the file set or paths change.
+  useEffect(() => {
+    const registry = modelsRef.current;
+    if (!registry) return;
+    const editor = editorRef.current;
+    const currentIds = new Set(files.map((file) => file.id));
+
+    for (const [id, model] of [...registry]) {
+      if (!currentIds.has(id)) {
+        if (editor?.getModel() === model) editor.setModel(null);
+        registry.delete(id);
+        model.dispose();
+      }
+    }
+
+    for (const file of files) {
+      const expected = monaco.Uri.parse(modelUri(file.path)).toString();
+      const existing = registry.get(file.id);
+      if (!existing) {
+        const uri = monaco.Uri.parse(modelUri(file.path));
+        const reuse = monaco.editor.getModel(uri);
+        registry.set(
+          file.id,
+          reuse ?? monaco.editor.createModel(file.content, MONACO_LANGUAGE[file.language], uri),
+        );
+        continue;
+      }
+      if (existing.uri.toString() !== expected) {
+        const wasActive = editor?.getModel() === existing;
+        registry.delete(file.id);
+        existing.dispose();
+        const uri = monaco.Uri.parse(modelUri(file.path));
+        const created = monaco.editor.createModel(
+          file.content,
+          MONACO_LANGUAGE[file.language],
+          uri,
+        );
+        registry.set(file.id, created);
+        if (wasActive) editor?.setModel(created);
+        continue;
+      }
+      if (existing.getValue() !== file.content) {
+        existing.setValue(file.content);
+      }
+    }
+
+    const activeModel = registry.get(activeFileId);
+    if (editor && activeModel && editor.getModel() !== activeModel) {
+      editor.setModel(activeModel);
+    }
+    onProblemsRef.current(collectProblems(registry, files));
+  }, [files, activeFileId]);
 
   useEffect(() => {
     const editor = editorRef.current;
     const models = modelsRef.current;
     if (!editor || !models) return;
-    const model = models[activeFile];
+    const model = models.get(activeFileId);
     if (model && editor.getModel() !== model) {
       editor.setModel(model);
       editor.focus();
     }
-  }, [activeFile]);
-
-  useEffect(() => {
-    const models = modelsRef.current;
-    if (!models) return;
-    for (const meta of SOURCE_FILES) {
-      const model = models[meta.id];
-      if (model && model.getValue() !== sources[meta.id]) {
-        model.setValue(sources[meta.id]);
-      }
-    }
-  }, [sources]);
+  }, [activeFileId]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -210,7 +286,7 @@ export function MonacoEditor({
     const editor = editorRef.current;
     const models = modelsRef.current;
     if (!editor || !models) return;
-    const model = models[navigation.file];
+    const model = models.get(navigation.file);
     if (!model) return;
     if (editor.getModel() !== model) editor.setModel(model);
     const position = {

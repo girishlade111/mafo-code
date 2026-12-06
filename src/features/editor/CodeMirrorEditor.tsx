@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
-import type { NavigationRequest, SourceFileId, ThemeName } from '@/types';
+import type { NavigationRequest, ProjectLanguage, ThemeName } from '@/types';
 
 interface CodeMirrorEditorProps {
-  file: SourceFileId;
+  file: string;
+  language: ProjectLanguage;
   value: string;
   theme: ThemeName;
   fontSize: number;
@@ -16,14 +17,18 @@ interface CodeMirrorEditorProps {
 
 type EditorViewInstance = import('@codemirror/view').EditorView;
 
-const LANGUAGE_LOADERS = {
+const LANGUAGE_LOADERS: Record<ProjectLanguage, () => Promise<import('@codemirror/state').Extension>> = {
   html: () => import('@codemirror/lang-html').then((module) => module.html()),
   css: () => import('@codemirror/lang-css').then((module) => module.css()),
-  js: () => import('@codemirror/lang-javascript').then((module) => module.javascript()),
-} as const;
+  javascript: () =>
+    import('@codemirror/lang-javascript').then((module) => module.javascript()),
+  json: () => import('@codemirror/lang-json').then((module) => module.json()),
+  markdown: () => import('@codemirror/lang-markdown').then((module) => module.markdown()),
+};
 
 export function CodeMirrorEditor({
   file,
+  language,
   value,
   theme,
   fontSize,
@@ -57,7 +62,7 @@ export function CodeMirrorEditor({
             basicSetup: (await import('codemirror')).basicSetup,
           })),
           import('@codemirror/state'),
-          LANGUAGE_LOADERS[file](),
+          LANGUAGE_LOADERS[language](),
         ]);
       if (cancelled) return;
 
@@ -159,8 +164,8 @@ export function CodeMirrorEditor({
       viewRef.current?.destroy();
       viewRef.current = null;
     };
-    // Editor is recreated only when the file, theme, or display options change.
-  }, [file, theme, fontSize, tabSize, wordWrap, lineNumbers]);
+    // Editor is recreated only when the file, language, theme, or display options change.
+  }, [file, language, theme, fontSize, tabSize, wordWrap, lineNumbers]);
 
   useEffect(() => {
     const view = viewRef.current;

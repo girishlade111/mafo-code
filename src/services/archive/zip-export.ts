@@ -1,15 +1,13 @@
 import JSZip from 'jszip';
-import type { SourceFiles } from '@/types';
-import { buildExportHtml } from '@/services/runtime/document-builder';
+import type { ProjectWorkspace } from '@/types';
+import { orderedProjectFiles } from '@/services/project/virtual-filesystem';
 
-export const EXPORT_FILES = ['index.html', 'style.css', 'script.js'] as const;
-
-export function buildExportFiles(sources: SourceFiles): Record<(typeof EXPORT_FILES)[number], string> {
-  return {
-    'index.html': buildExportHtml(sources.html),
-    'style.css': sources.css,
-    'script.js': sources.js,
-  };
+export function buildExportFiles(workspace: ProjectWorkspace): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const file of orderedProjectFiles(workspace)) {
+    files[file.path] = file.content;
+  }
+  return files;
 }
 
 export function createArchiveName(now = new Date()): string {
@@ -19,11 +17,11 @@ export function createArchiveName(now = new Date()): string {
   )}-${pad(now.getHours())}${pad(now.getMinutes())}.zip`;
 }
 
-export async function createProjectZip(sources: SourceFiles): Promise<Blob> {
+export async function createProjectZip(workspace: ProjectWorkspace): Promise<Blob> {
   const zip = new JSZip();
-  const files = buildExportFiles(sources);
-  for (const name of EXPORT_FILES) {
-    zip.file(name, files[name]);
+  const files = buildExportFiles(workspace);
+  for (const [path, content] of Object.entries(files)) {
+    zip.file(path, content);
   }
   return zip.generateAsync({
     type: 'blob',
@@ -48,8 +46,8 @@ export function downloadBlob(blob: Blob, filename: string): void {
   }
 }
 
-export async function exportProjectZip(sources: SourceFiles): Promise<string> {
-  const blob = await createProjectZip(sources);
+export async function exportProjectZip(workspace: ProjectWorkspace): Promise<string> {
+  const blob = await createProjectZip(workspace);
   const filename = createArchiveName();
   downloadBlob(blob, filename);
   return filename;
