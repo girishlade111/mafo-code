@@ -240,9 +240,6 @@ function ensurePurifyHooks(purify: PurifyLike): void {
       }
       el.setAttribute('disabled', '');
     }
-    if (!tag || !ALLOWED_TAGS.has(tag)) {
-      el.parentNode?.removeChild(el);
-    }
   });
 
   purify.addHook('afterSanitizeAttributes', (node) => {
