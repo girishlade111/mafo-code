@@ -101,6 +101,7 @@ export type ProblemOrigin =
 export type ProblemSourceCategory =
   | 'project-runtime'
   | 'project-resource'
+  | 'markdown-resource'
   | 'browser-extension'
   | 'sandbox-compatibility'
   | 'runtime-internal'
@@ -135,7 +136,10 @@ export interface LogEntry {
   timestamp: number;
   origin: 'user' | 'system';
   stack?: string;
+  repeatCount?: number;
 }
+
+export type PreviewMode = 'website' | 'markdown';
 
 export type PreviewStatus =
   | 'starting'
