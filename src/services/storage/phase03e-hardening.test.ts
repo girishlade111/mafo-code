@@ -4,6 +4,8 @@ import {
   resetWorkspaceRuntimeGuards,
   useWorkspaceStore,
 } from '@/stores/workspace-store';
+import { ProjectStorageConflictError } from '@/services/storage/workspace-repository';
+import { createProjectZip } from '@/services/archive/zip-export';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import {
   selectErrorCount,
@@ -153,5 +155,76 @@ describe('Phase 03E hardening: multi-tab sync, warning deduplication, diagnostic
     expect(finalState.navigationHistory.length).toBeLessThanOrEqual(200);
     expect(finalState.navigationIndex).toBe(finalState.navigationHistory.length - 1);
     expect(second.path).toBe('about.html');
+  });
+
+  it('rejects asset additions on remotely deleted projects and preserves recoverable blobs in ZIP export', async () => {
+    const store = useWorkspaceStore.getState();
+    const projectId = store.activeProject?.id ?? store.workspace.id;
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const added = await store.addAssets([
+      {
+        path: 'assets/images/logo.png',
+        name: 'logo.png',
+        category: 'image',
+        mimeType: 'image/png',
+        byteSize: pngBytes.byteLength,
+        blob: new Blob([pngBytes], { type: 'image/png' }),
+      },
+    ]);
+    expect(added.added).toBe(1);
+
+    handleRemoteTabMessage({ type: 'project-deleted', projectId, senderId: 'tab-remote' });
+
+    await expect(
+      useWorkspaceStore.getState().addAssets([
+        {
+          path: 'assets/images/late.png',
+          name: 'late.png',
+          category: 'image',
+          mimeType: 'image/png',
+          byteSize: pngBytes.byteLength,
+          blob: new Blob([pngBytes], { type: 'image/png' }),
+        },
+      ]),
+    ).rejects.toBeInstanceOf(ProjectStorageConflictError);
+
+    const after = useWorkspaceStore.getState();
+    expect(Object.values(after.assets).some((a) => a.path === 'assets/images/logo.png')).toBe(true);
+    expect(Object.values(after.assets).some((a) => a.path === 'assets/images/late.png')).toBe(false);
+
+    const zipBlob = await createProjectZip(after.workspace, Object.values(after.assets));
+    expect(zipBlob.size).toBeGreaterThan(0);
+  });
+
+  it('blocks stale asset operations when a save conflict is active', async () => {
+    const store = useWorkspaceStore.getState();
+    const projectId = store.activeProject?.id ?? store.workspace.id;
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await store.addAssets([
+      {
+        path: 'assets/images/banner.png',
+        name: 'banner.png',
+        category: 'image',
+        mimeType: 'image/png',
+        byteSize: pngBytes.byteLength,
+        blob: new Blob([pngBytes], { type: 'image/png' }),
+      },
+    ]);
+    const asset = Object.values(useWorkspaceStore.getState().assets)[0];
+    expect(asset).toBeTruthy();
+
+    useWorkspaceStore.setState({ lastSavedAt: 1000 });
+    store.setFileContent(store.workspace.fileOrder[0], '<h1>Dirty</h1>');
+    handleRemoteTabMessage({
+      type: 'project-saved',
+      projectId,
+      updatedAt: Date.now() + 5000,
+      senderId: 'tab-remote',
+    });
+
+    await expect(useWorkspaceStore.getState().deleteAsset(asset.id)).rejects.toBeInstanceOf(
+      ProjectStorageConflictError,
+    );
+    expect(useWorkspaceStore.getState().assets[asset.id]).toBeTruthy();
   });
 });
