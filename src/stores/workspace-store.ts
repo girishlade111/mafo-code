@@ -59,16 +59,16 @@ import {
   renameProjectRecord,
   saveProject,
   setActiveProjectIdPref,
+  type ProjectAssetMutations,
   type ProjectConflictKind,
 } from '@/services/storage/workspace-repository';
 import {
-  deleteAssetRecord,
+  applyMemoryAssetMutations,
+  clearMemoryAssets,
   getAssetBlob,
-  replaceProjectAssets,
-  saveAssetRecord,
-  saveProjectAssetRecords,
   stripAssetBlob,
 } from '@/services/storage/asset-repository';
+import { isIndexedDbAvailable } from '@/services/storage/db';
 import { CURRENT_SCHEMA_VERSION } from '@/services/project/virtual-filesystem';
 import { runtimeAssetRegistry } from '@/services/runtime/asset-registry';
 import {
@@ -80,14 +80,69 @@ import { cancelPendingAutosave, flushPendingAutosave } from '@/hooks/useAutosave
 import { notify } from '@/stores/notification-store';
 import { createId } from '@/utils/id';
 
+interface PendingAssetOps {
+  put: Map<string, ProjectAssetRecord>;
+  deleteIds: Set<string>;
+  replaceAll: boolean;
+}
+
 const deletedProjectIds = new Set<string>();
 const inFlightSaves = new Map<string, number>();
+const projectWriteQueues = new Map<string, Promise<unknown>>();
+const pendingAssetOps = new Map<string, PendingAssetOps>();
 let tabSyncUnsubscribe: (() => void) | null = null;
 let lastNotifiedRemoteSaveAt = 0;
+
+function enqueueProjectWrite<T>(projectId: string, task: () => Promise<T>): Promise<T> {
+  const previous = projectWriteQueues.get(projectId) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(task);
+  const tracked = next.finally(() => {
+    if (projectWriteQueues.get(projectId) === tracked) {
+      projectWriteQueues.delete(projectId);
+    }
+  });
+  projectWriteQueues.set(projectId, tracked);
+  return next;
+}
+
+function stagePendingAssetOps(
+  projectId: string,
+  ops: { put?: ProjectAssetRecord[]; deleteIds?: string[]; replaceAll?: boolean },
+): void {
+  let entry = pendingAssetOps.get(projectId);
+  if (!entry || ops.replaceAll) {
+    entry = { put: new Map(), deleteIds: new Set(), replaceAll: Boolean(ops.replaceAll) };
+    pendingAssetOps.set(projectId, entry);
+  }
+  if (ops.deleteIds) {
+    for (const id of ops.deleteIds) {
+      entry.put.delete(id);
+      if (!entry.replaceAll) entry.deleteIds.add(id);
+    }
+  }
+  if (ops.put) {
+    for (const rec of ops.put) {
+      entry.deleteIds.delete(rec.id);
+      entry.put.set(rec.id, rec);
+    }
+  }
+}
+
+function consumePendingAssetMutations(projectId: string): ProjectAssetMutations | undefined {
+  const entry = pendingAssetOps.get(projectId);
+  if (!entry) return undefined;
+  return {
+    put: entry.put.size > 0 ? [...entry.put.values()] : undefined,
+    deleteIds: entry.deleteIds.size > 0 ? [...entry.deleteIds] : undefined,
+    replaceAll: entry.replaceAll || undefined,
+  };
+}
 
 export function resetWorkspaceRuntimeGuards(): void {
   deletedProjectIds.clear();
   inFlightSaves.clear();
+  projectWriteQueues.clear();
+  pendingAssetOps.clear();
   lastNotifiedRemoteSaveAt = 0;
 }
 
@@ -1054,131 +1109,362 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   },
 
   addAssets: async (candidates, options) => {
-    const state = get();
-    const projectId = state.workspace.id;
-    const conflictAction = options?.conflict ?? 'overwrite';
-    const now = Date.now();
-    const nextAssets = { ...state.assets };
-    const toSave: ProjectAssetRecord[] = [];
-    let added = 0;
-    let updated = 0;
-    let skipped = 0;
-    let renamed = 0;
+    const initial = get();
+    const projectId = initial.workspace.id;
+    if (!projectId || !initial.activeProject || deletedProjectIds.has(projectId)) {
+      throw new ProjectStorageConflictError(
+        'deleted',
+        'This project no longer exists in local storage.',
+      );
+    }
 
-    for (const candidate of candidates) {
-      let normalized: string;
-      try {
-        normalized = normalizeProjectPath(candidate.path);
-      } catch {
-        skipped += 1;
-        continue;
+    return enqueueProjectWrite(projectId, async () => {
+      const state = get();
+      if (!state.activeProject || state.workspace.id !== projectId || deletedProjectIds.has(projectId)) {
+        throw new ProjectStorageConflictError(
+          'deleted',
+          'This project was deleted in another browser tab. Export a ZIP or save as a new project to keep your edits.',
+        );
       }
-      if (findFileByPath(state.workspace, normalized)) {
-        skipped += 1;
-        continue;
+      if (state.saveConflict) {
+        throw new ProjectStorageConflictError(
+          state.saveConflict.kind,
+          state.saveConflict.message,
+          state.saveConflict.remoteUpdatedAt,
+        );
       }
 
-      const existing = Object.values(nextAssets).find((a) => a.path === normalized);
-      if (existing) {
-        if (conflictAction === 'skip') {
+      const conflictAction = options?.conflict ?? 'overwrite';
+      const now = Date.now();
+      const nextAssets = { ...state.assets };
+      const toSave: ProjectAssetRecord[] = [];
+      const expectedAssetRevisions: Record<string, number> = {};
+      const invalidatedIds: string[] = [];
+      let added = 0;
+      let updated = 0;
+      let skipped = 0;
+      let renamed = 0;
+
+      for (const candidate of candidates) {
+        let normalized: string;
+        try {
+          normalized = normalizeProjectPath(candidate.path);
+        } catch {
           skipped += 1;
           continue;
         }
-        if (conflictAction === 'rename') {
-          const unique = uniqueProjectPath(state.workspace, normalized, nextAssets);
-          const id = createId('asset');
-          const record: ProjectAssetRecord = {
-            id,
-            projectId,
-            name: projectBasename(unique),
-            path: unique,
+        if (findFileByPath(state.workspace, normalized)) {
+          skipped += 1;
+          continue;
+        }
+
+        const existing = Object.values(nextAssets).find((a) => a.path === normalized);
+        if (existing) {
+          if (conflictAction === 'skip') {
+            skipped += 1;
+            continue;
+          }
+          if (conflictAction === 'rename') {
+            const unique = uniqueProjectPath(state.workspace, normalized, nextAssets);
+            const id = createId('asset');
+            const record: ProjectAssetRecord = {
+              id,
+              projectId,
+              name: projectBasename(unique),
+              path: unique,
+              category: candidate.category,
+              mimeType: candidate.mimeType,
+              byteSize: candidate.byteSize,
+              revision: 1,
+              createdAt: now,
+              updatedAt: now,
+              blob: candidate.blob,
+            };
+            nextAssets[id] = stripAssetBlob(record);
+            toSave.push(record);
+            renamed += 1;
+            added += 1;
+            continue;
+          }
+          const updatedRecord: ProjectAssetRecord = {
+            ...existing,
             category: candidate.category,
             mimeType: candidate.mimeType,
             byteSize: candidate.byteSize,
-            revision: 1,
-            createdAt: now,
+            revision: existing.revision + 1,
             updatedAt: now,
             blob: candidate.blob,
           };
-          nextAssets[id] = stripAssetBlob(record);
-          toSave.push(record);
-          renamed += 1;
-          added += 1;
+          expectedAssetRevisions[existing.id] = existing.revision;
+          nextAssets[existing.id] = stripAssetBlob(updatedRecord);
+          toSave.push(updatedRecord);
+          invalidatedIds.push(existing.id);
+          updated += 1;
           continue;
         }
-        const updatedRecord: ProjectAssetRecord = {
-          ...existing,
+
+        const id = createId('asset');
+        const record: ProjectAssetRecord = {
+          id,
+          projectId,
+          name: projectBasename(normalized),
+          path: normalized,
           category: candidate.category,
           mimeType: candidate.mimeType,
           byteSize: candidate.byteSize,
-          revision: existing.revision + 1,
+          revision: 1,
+          createdAt: now,
           updatedAt: now,
           blob: candidate.blob,
         };
-        nextAssets[existing.id] = stripAssetBlob(updatedRecord);
-        toSave.push(updatedRecord);
-        runtimeAssetRegistry.invalidateAsset(projectId, existing.id);
-        updated += 1;
-        continue;
+        nextAssets[id] = stripAssetBlob(record);
+        toSave.push(record);
+        added += 1;
       }
 
-      const id = createId('asset');
-      const record: ProjectAssetRecord = {
-        id,
-        projectId,
-        name: projectBasename(normalized),
-        path: normalized,
-        category: candidate.category,
-        mimeType: candidate.mimeType,
-        byteSize: candidate.byteSize,
-        revision: 1,
-        createdAt: now,
-        updatedAt: now,
-        blob: candidate.blob,
-      };
-      nextAssets[id] = stripAssetBlob(record);
-      toSave.push(record);
-      added += 1;
-    }
+      if (toSave.length === 0) {
+        return { added, updated, skipped, renamed };
+      }
 
-    await saveProjectAssetRecords(toSave);
-    set({
-      ...present(state.workspace, nextAssets),
-      activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+      cancelPendingAutosave(projectId);
+      const nextAssetMetas = Object.values(nextAssets);
+      const workspaceSnapshot = cloneWorkspace(state.workspace);
+      const projectSnapshot = { ...state.activeProject };
+
+      if (!isIndexedDbAvailable() && !state.persistenceEnabled) {
+        applyMemoryAssetMutations({ projectId, put: toSave });
+        for (const id of invalidatedIds) runtimeAssetRegistry.invalidateAsset(projectId, id);
+        set({
+          ...present(state.workspace, nextAssets),
+          activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+        });
+        return { added, updated, skipped, renamed };
+      }
+
+      const pendingMutations = consumePendingAssetMutations(projectId);
+      const mergedPut = new Map<string, ProjectAssetRecord>();
+      for (const rec of pendingMutations?.put ?? []) mergedPut.set(rec.id, rec);
+      for (const rec of toSave) mergedPut.set(rec.id, rec);
+
+      set({ saveStatus: 'saving', saveError: null, saveErrorKind: null });
+
+      try {
+        const savedProject = await saveProject(projectSnapshot, workspaceSnapshot, nextAssetMetas, {
+          updateLastOpened: false,
+          requireExisting: state.lastSavedAt !== null,
+          expectedUpdatedAt: state.lastSavedAt,
+          assetMutations: {
+            put: [...mergedPut.values()],
+            deleteIds: pendingMutations?.deleteIds,
+            replaceAll: pendingMutations?.replaceAll,
+            expectedAssetRevisions:
+              Object.keys(expectedAssetRevisions).length > 0 ? expectedAssetRevisions : undefined,
+          },
+        });
+        pendingAssetOps.delete(projectId);
+        for (const id of invalidatedIds) runtimeAssetRegistry.invalidateAsset(projectId, id);
+        const projects = await listProjects();
+        const latest = get();
+        const latestWs = latest.workspace.id === projectId ? latest.workspace : workspaceSnapshot;
+        set({
+          ...present(latestWs, nextAssets),
+          activeProject: syncActiveProjectMeta(savedProject, latestWs, nextAssets),
+          projects,
+          saveStatus: 'saved',
+          lastSavedAt: savedProject.updatedAt,
+          persistenceEnabled: true,
+          saveError: null,
+          saveErrorKind: null,
+          saveConflict: null,
+        });
+        broadcastTabSync({
+          type: 'project-saved',
+          projectId,
+          updatedAt: savedProject.updatedAt,
+        });
+        return { added, updated, skipped, renamed };
+      } catch (error) {
+        if (error instanceof ProjectStorageConflictError) {
+          cancelPendingAutosave(projectId);
+          applyMemoryAssetMutations({ projectId, put: toSave });
+          stagePendingAssetOps(projectId, { put: toSave });
+          if (error.kind === 'deleted') {
+            deletedProjectIds.add(projectId);
+          }
+          set({
+            ...present(state.workspace, nextAssets),
+            activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+            persistenceEnabled: error.kind === 'deleted' ? false : state.persistenceEnabled,
+            saveStatus: 'error',
+            saveError: error.message,
+            saveErrorKind: null,
+            saveConflict: {
+              kind: error.kind,
+              projectId,
+              projectName: projectSnapshot.name,
+              message: error.message,
+              remoteUpdatedAt: error.remoteUpdatedAt,
+            },
+          });
+          void get().refreshProjects();
+          notify('warning', error.message);
+          throw error;
+        }
+        const kind = classifyStorageError(error);
+        const msg = describeStorageError(error);
+        set({
+          saveStatus: kind === 'security' || kind === 'unavailable' ? 'unavailable' : 'error',
+          saveError: msg,
+          saveErrorKind: kind,
+        });
+        throw new Error(msg);
+      }
     });
-    await get().saveNow();
-    return { added, updated, skipped, renamed };
   },
 
   replaceAssetFile: async (assetId, file) => {
-    const state = get();
-    const existing = state.assets[assetId];
-    if (!existing) return null;
-    const spec = classifyProjectAsset(file.name);
-    const now = Date.now();
-    const record: ProjectAssetRecord = {
-      ...existing,
-      mimeType: spec?.mimeType ?? existing.mimeType,
-      byteSize: file.size,
-      revision: existing.revision + 1,
-      updatedAt: now,
-      blob: file,
-    };
-    await saveAssetRecord(record);
-    runtimeAssetRegistry.invalidateAsset(existing.projectId, existing.id);
-    const nextAssets = { ...state.assets, [assetId]: stripAssetBlob(record) };
-    set({
-      ...present(state.workspace, nextAssets),
-      activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+    const initial = get();
+    const initialExisting = initial.assets[assetId];
+    if (!initialExisting) return null;
+    const projectId = initialExisting.projectId;
+    if (!initial.activeProject || initial.workspace.id !== projectId || deletedProjectIds.has(projectId)) {
+      throw new ProjectStorageConflictError(
+        'deleted',
+        'This project no longer exists in local storage.',
+      );
+    }
+
+    return enqueueProjectWrite(projectId, async () => {
+      const state = get();
+      const existing = state.assets[assetId];
+      if (!existing) return null;
+      if (!state.activeProject || state.workspace.id !== projectId || deletedProjectIds.has(projectId)) {
+        throw new ProjectStorageConflictError(
+          'deleted',
+          'This project was deleted in another browser tab. Export a ZIP or save as a new project to keep your edits.',
+        );
+      }
+      if (state.saveConflict) {
+        throw new ProjectStorageConflictError(
+          state.saveConflict.kind,
+          state.saveConflict.message,
+          state.saveConflict.remoteUpdatedAt,
+        );
+      }
+
+      const spec = classifyProjectAsset(file.name);
+      const now = Date.now();
+      const record: ProjectAssetRecord = {
+        ...existing,
+        mimeType: spec?.mimeType ?? existing.mimeType,
+        byteSize: file.size,
+        revision: existing.revision + 1,
+        updatedAt: now,
+        blob: file,
+      };
+      const nextAssets = { ...state.assets, [assetId]: stripAssetBlob(record) };
+
+      cancelPendingAutosave(projectId);
+
+      if (!isIndexedDbAvailable() && !state.persistenceEnabled) {
+        applyMemoryAssetMutations({ projectId, put: [record] });
+        runtimeAssetRegistry.invalidateAsset(projectId, assetId);
+        set({
+          ...present(state.workspace, nextAssets),
+          activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+        });
+        return nextAssets[assetId];
+      }
+
+      const pendingMutations = consumePendingAssetMutations(projectId);
+      const mergedPut = new Map<string, ProjectAssetRecord>();
+      for (const rec of pendingMutations?.put ?? []) mergedPut.set(rec.id, rec);
+      mergedPut.set(record.id, record);
+
+      set({ saveStatus: 'saving', saveError: null, saveErrorKind: null });
+
+      try {
+        const savedProject = await saveProject(
+          { ...state.activeProject },
+          cloneWorkspace(state.workspace),
+          Object.values(nextAssets),
+          {
+            updateLastOpened: false,
+            requireExisting: state.lastSavedAt !== null,
+            expectedUpdatedAt: state.lastSavedAt,
+            assetMutations: {
+              put: [...mergedPut.values()],
+              deleteIds: pendingMutations?.deleteIds,
+              replaceAll: pendingMutations?.replaceAll,
+              expectedAssetRevisions: { [existing.id]: existing.revision },
+            },
+          },
+        );
+        pendingAssetOps.delete(projectId);
+        runtimeAssetRegistry.invalidateAsset(projectId, assetId);
+        const projects = await listProjects();
+        const latest = get();
+        const latestWs = latest.workspace.id === projectId ? latest.workspace : state.workspace;
+        set({
+          ...present(latestWs, nextAssets),
+          activeProject: syncActiveProjectMeta(savedProject, latestWs, nextAssets),
+          projects,
+          saveStatus: 'saved',
+          lastSavedAt: savedProject.updatedAt,
+          persistenceEnabled: true,
+          saveError: null,
+          saveErrorKind: null,
+          saveConflict: null,
+        });
+        broadcastTabSync({
+          type: 'project-saved',
+          projectId,
+          updatedAt: savedProject.updatedAt,
+        });
+        return nextAssets[assetId];
+      } catch (error) {
+        if (error instanceof ProjectStorageConflictError) {
+          cancelPendingAutosave(projectId);
+          applyMemoryAssetMutations({ projectId, put: [record] });
+          stagePendingAssetOps(projectId, { put: [record] });
+          if (error.kind === 'deleted') {
+            deletedProjectIds.add(projectId);
+          }
+          set({
+            ...present(state.workspace, nextAssets),
+            activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+            persistenceEnabled: error.kind === 'deleted' ? false : state.persistenceEnabled,
+            saveStatus: 'error',
+            saveError: error.message,
+            saveErrorKind: null,
+            saveConflict: {
+              kind: error.kind,
+              projectId,
+              projectName: state.activeProject.name,
+              message: error.message,
+              remoteUpdatedAt: error.remoteUpdatedAt,
+            },
+          });
+          void get().refreshProjects();
+          notify('warning', error.message);
+          throw error;
+        }
+        const kind = classifyStorageError(error);
+        const msg = describeStorageError(error);
+        set({
+          saveStatus: kind === 'security' || kind === 'unavailable' ? 'unavailable' : 'error',
+          saveError: msg,
+          saveErrorKind: kind,
+        });
+        throw new Error(msg);
+      }
     });
-    await get().saveNow();
-    return nextAssets[assetId];
   },
 
   renameAsset: async (assetId, path) => {
-    const state = get();
-    const existing = state.assets[assetId];
-    if (!existing) throw new ProjectPathError('That asset no longer exists.');
+    const initial = get();
+    const initialExisting = initial.assets[assetId];
+    if (!initialExisting) throw new ProjectPathError('That asset no longer exists.');
     const normalized = normalizeProjectPath(path);
     const spec = classifyProjectAsset(normalized);
     if (!spec) {
@@ -1186,50 +1472,279 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         `Unsupported asset extension: ${projectExtension(normalized) || 'none'}.`,
       );
     }
-    if (spec.category !== existing.category) {
+    if (spec.category !== initialExisting.category) {
       throw new ProjectPathError('Cannot change asset category during rename.');
     }
-    if (normalized === existing.path) return existing;
-    if (pathExists(state.workspace, normalized, state.assets)) {
+    if (normalized === initialExisting.path) return initialExisting;
+    if (pathExists(initial.workspace, normalized, initial.assets)) {
       throw new ProjectPathError('A file or asset with that path already exists.');
     }
-    const blob = await getAssetBlob(assetId);
-    if (!blob) throw new Error('Asset data could not be loaded.');
-    const now = Date.now();
-    const record: ProjectAssetRecord = {
-      ...existing,
-      name: projectBasename(normalized),
-      path: normalized,
-      mimeType: spec.mimeType,
-      revision: existing.revision + 1,
-      updatedAt: now,
-      blob,
-    };
-    await saveAssetRecord(record);
-    runtimeAssetRegistry.invalidateAsset(existing.projectId, existing.id);
-    const nextAssets = { ...state.assets, [assetId]: stripAssetBlob(record) };
-    set({
-      ...present(state.workspace, nextAssets),
-      activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+    const projectId = initialExisting.projectId;
+    if (!initial.activeProject || initial.workspace.id !== projectId || deletedProjectIds.has(projectId)) {
+      throw new ProjectStorageConflictError(
+        'deleted',
+        'This project no longer exists in local storage.',
+      );
+    }
+
+    return enqueueProjectWrite(projectId, async () => {
+      const state = get();
+      const existing = state.assets[assetId];
+      if (!existing) throw new ProjectPathError('That asset no longer exists.');
+      if (!state.activeProject || state.workspace.id !== projectId || deletedProjectIds.has(projectId)) {
+        throw new ProjectStorageConflictError(
+          'deleted',
+          'This project was deleted in another browser tab. Export a ZIP or save as a new project to keep your edits.',
+        );
+      }
+      if (state.saveConflict) {
+        throw new ProjectStorageConflictError(
+          state.saveConflict.kind,
+          state.saveConflict.message,
+          state.saveConflict.remoteUpdatedAt,
+        );
+      }
+      if (normalized === existing.path) return existing;
+      if (pathExists(state.workspace, normalized, state.assets)) {
+        throw new ProjectPathError('A file or asset with that path already exists.');
+      }
+      const blob = await getAssetBlob(assetId);
+      if (!blob) throw new Error('Asset data could not be loaded.');
+      const now = Date.now();
+      const record: ProjectAssetRecord = {
+        ...existing,
+        name: projectBasename(normalized),
+        path: normalized,
+        mimeType: spec.mimeType,
+        revision: existing.revision + 1,
+        updatedAt: now,
+        blob,
+      };
+      const nextAssets = { ...state.assets, [assetId]: stripAssetBlob(record) };
+
+      cancelPendingAutosave(projectId);
+
+      if (!isIndexedDbAvailable() && !state.persistenceEnabled) {
+        applyMemoryAssetMutations({ projectId, put: [record] });
+        runtimeAssetRegistry.invalidateAsset(projectId, assetId);
+        set({
+          ...present(state.workspace, nextAssets),
+          activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+        });
+        return nextAssets[assetId];
+      }
+
+      const pendingMutations = consumePendingAssetMutations(projectId);
+      const mergedPut = new Map<string, ProjectAssetRecord>();
+      for (const rec of pendingMutations?.put ?? []) mergedPut.set(rec.id, rec);
+      mergedPut.set(record.id, record);
+
+      set({ saveStatus: 'saving', saveError: null, saveErrorKind: null });
+
+      try {
+        const savedProject = await saveProject(
+          { ...state.activeProject },
+          cloneWorkspace(state.workspace),
+          Object.values(nextAssets),
+          {
+            updateLastOpened: false,
+            requireExisting: state.lastSavedAt !== null,
+            expectedUpdatedAt: state.lastSavedAt,
+            assetMutations: {
+              put: [...mergedPut.values()],
+              deleteIds: pendingMutations?.deleteIds,
+              replaceAll: pendingMutations?.replaceAll,
+              expectedAssetRevisions: { [existing.id]: existing.revision },
+            },
+          },
+        );
+        pendingAssetOps.delete(projectId);
+        runtimeAssetRegistry.invalidateAsset(projectId, assetId);
+        const projects = await listProjects();
+        const latest = get();
+        const latestWs = latest.workspace.id === projectId ? latest.workspace : state.workspace;
+        set({
+          ...present(latestWs, nextAssets),
+          activeProject: syncActiveProjectMeta(savedProject, latestWs, nextAssets),
+          projects,
+          saveStatus: 'saved',
+          lastSavedAt: savedProject.updatedAt,
+          persistenceEnabled: true,
+          saveError: null,
+          saveErrorKind: null,
+          saveConflict: null,
+        });
+        broadcastTabSync({
+          type: 'project-saved',
+          projectId,
+          updatedAt: savedProject.updatedAt,
+        });
+        return nextAssets[assetId];
+      } catch (error) {
+        if (error instanceof ProjectStorageConflictError) {
+          cancelPendingAutosave(projectId);
+          applyMemoryAssetMutations({ projectId, put: [record] });
+          stagePendingAssetOps(projectId, { put: [record] });
+          if (error.kind === 'deleted') {
+            deletedProjectIds.add(projectId);
+          }
+          set({
+            ...present(state.workspace, nextAssets),
+            activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+            persistenceEnabled: error.kind === 'deleted' ? false : state.persistenceEnabled,
+            saveStatus: 'error',
+            saveError: error.message,
+            saveErrorKind: null,
+            saveConflict: {
+              kind: error.kind,
+              projectId,
+              projectName: state.activeProject.name,
+              message: error.message,
+              remoteUpdatedAt: error.remoteUpdatedAt,
+            },
+          });
+          void get().refreshProjects();
+          notify('warning', error.message);
+          throw error;
+        }
+        const kind = classifyStorageError(error);
+        const msg = describeStorageError(error);
+        set({
+          saveStatus: kind === 'security' || kind === 'unavailable' ? 'unavailable' : 'error',
+          saveError: msg,
+          saveErrorKind: kind,
+        });
+        throw new Error(msg);
+      }
     });
-    await get().saveNow();
-    return nextAssets[assetId];
   },
 
   deleteAsset: async (assetId) => {
-    const state = get();
-    const existing = state.assets[assetId];
-    if (!existing) return false;
-    await deleteAssetRecord(assetId);
-    runtimeAssetRegistry.invalidateAsset(existing.projectId, assetId);
-    const nextAssets = { ...state.assets };
-    delete nextAssets[assetId];
-    set({
-      ...present(state.workspace, nextAssets),
-      activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+    const initial = get();
+    const initialExisting = initial.assets[assetId];
+    if (!initialExisting) return false;
+    const projectId = initialExisting.projectId;
+    if (!initial.activeProject || initial.workspace.id !== projectId || deletedProjectIds.has(projectId)) {
+      throw new ProjectStorageConflictError(
+        'deleted',
+        'This project no longer exists in local storage.',
+      );
+    }
+
+    return enqueueProjectWrite(projectId, async () => {
+      const state = get();
+      const existing = state.assets[assetId];
+      if (!existing) return false;
+      if (!state.activeProject || state.workspace.id !== projectId || deletedProjectIds.has(projectId)) {
+        throw new ProjectStorageConflictError(
+          'deleted',
+          'This project was deleted in another browser tab. Export a ZIP or save as a new project to keep your edits.',
+        );
+      }
+      if (state.saveConflict) {
+        throw new ProjectStorageConflictError(
+          state.saveConflict.kind,
+          state.saveConflict.message,
+          state.saveConflict.remoteUpdatedAt,
+        );
+      }
+
+      const nextAssets = { ...state.assets };
+      delete nextAssets[assetId];
+      cancelPendingAutosave(projectId);
+
+      if (!isIndexedDbAvailable() && !state.persistenceEnabled) {
+        applyMemoryAssetMutations({ projectId, deleteIds: [assetId] });
+        runtimeAssetRegistry.invalidateAsset(projectId, assetId);
+        set({
+          ...present(state.workspace, nextAssets),
+          activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+        });
+        return true;
+      }
+
+      const pendingMutations = consumePendingAssetMutations(projectId);
+      const mergedDeleteIds = new Set(pendingMutations?.deleteIds ?? []);
+      mergedDeleteIds.add(assetId);
+      const mergedPut = (pendingMutations?.put ?? []).filter((rec) => rec.id !== assetId);
+
+      set({ saveStatus: 'saving', saveError: null, saveErrorKind: null });
+
+      try {
+        const savedProject = await saveProject(
+          { ...state.activeProject },
+          cloneWorkspace(state.workspace),
+          Object.values(nextAssets),
+          {
+            updateLastOpened: false,
+            requireExisting: state.lastSavedAt !== null,
+            expectedUpdatedAt: state.lastSavedAt,
+            assetMutations: {
+              put: mergedPut.length > 0 ? mergedPut : undefined,
+              deleteIds: [...mergedDeleteIds],
+              replaceAll: pendingMutations?.replaceAll,
+              expectedAssetRevisions: { [existing.id]: existing.revision },
+            },
+          },
+        );
+        pendingAssetOps.delete(projectId);
+        runtimeAssetRegistry.invalidateAsset(projectId, assetId);
+        const projects = await listProjects();
+        const latest = get();
+        const latestWs = latest.workspace.id === projectId ? latest.workspace : state.workspace;
+        set({
+          ...present(latestWs, nextAssets),
+          activeProject: syncActiveProjectMeta(savedProject, latestWs, nextAssets),
+          projects,
+          saveStatus: 'saved',
+          lastSavedAt: savedProject.updatedAt,
+          persistenceEnabled: true,
+          saveError: null,
+          saveErrorKind: null,
+          saveConflict: null,
+        });
+        broadcastTabSync({
+          type: 'project-saved',
+          projectId,
+          updatedAt: savedProject.updatedAt,
+        });
+        return true;
+      } catch (error) {
+        if (error instanceof ProjectStorageConflictError) {
+          cancelPendingAutosave(projectId);
+          stagePendingAssetOps(projectId, { deleteIds: [assetId] });
+          if (error.kind === 'deleted') {
+            deletedProjectIds.add(projectId);
+          }
+          set({
+            ...present(state.workspace, nextAssets),
+            activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+            persistenceEnabled: error.kind === 'deleted' ? false : state.persistenceEnabled,
+            saveStatus: 'error',
+            saveError: error.message,
+            saveErrorKind: null,
+            saveConflict: {
+              kind: error.kind,
+              projectId,
+              projectName: state.activeProject.name,
+              message: error.message,
+              remoteUpdatedAt: error.remoteUpdatedAt,
+            },
+          });
+          void get().refreshProjects();
+          notify('warning', error.message);
+          throw error;
+        }
+        const kind = classifyStorageError(error);
+        const msg = describeStorageError(error);
+        set({
+          saveStatus: kind === 'security' || kind === 'unavailable' ? 'unavailable' : 'error',
+          saveError: msg,
+          saveErrorKind: kind,
+        });
+        throw new Error(msg);
+      }
     });
-    await get().saveNow();
-    return true;
   },
 
   mergeProject: (candidates, options = { conflict: 'skip' }) =>
@@ -1349,9 +1864,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         }
 
         try {
-          await saveProjectAssetRecords(assetRecords);
           const savedProject = await saveProject(project, workspace, assetMetas, {
             updateLastOpened: true,
+            assetMutations: assetRecords.length > 0 ? { put: assetRecords } : undefined,
           });
           setActiveProjectIdPref(savedProject.id);
           const projects = await listProjects();
@@ -1366,8 +1881,10 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
             saveError: null,
             saveErrorKind: null,
             lastSavedAt: savedProject.updatedAt,
+            saveConflict: null,
           });
         } catch (error) {
+          applyMemoryAssetMutations({ projectId, put: assetRecords });
           set({
             activeProject: project,
             ...present(workspace, assetMap),
@@ -1577,9 +2094,23 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
 
     if (isReplace) {
       runtimeAssetRegistry.cleanupProject(targetProjectId);
-      void replaceProjectAssets(targetProjectId, assetRecordsToWrite);
+      applyMemoryAssetMutations({
+        projectId: targetProjectId,
+        replaceAll: true,
+        put: assetRecordsToWrite,
+      });
+      stagePendingAssetOps(targetProjectId, {
+        replaceAll: true,
+        put: assetRecordsToWrite,
+      });
     } else if (assetRecordsToWrite.length > 0) {
-      void saveProjectAssetRecords(assetRecordsToWrite);
+      applyMemoryAssetMutations({
+        projectId: targetProjectId,
+        put: assetRecordsToWrite,
+      });
+      stagePendingAssetOps(targetProjectId, {
+        put: assetRecordsToWrite,
+      });
     }
 
     const activeProject =
