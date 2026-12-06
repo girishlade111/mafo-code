@@ -83,24 +83,47 @@ export async function getProjectAssetRecord(assetId: string): Promise<ProjectAss
 }
 
 export async function saveAssetRecord(record: ProjectAssetRecord): Promise<void> {
+  if (isIndexedDbAvailable()) {
+    await getDatabase().assets.put(record);
+  }
   memoryAssets.set(record.id, record);
-  if (!isIndexedDbAvailable()) return;
-  await getDatabase().assets.put(record);
 }
 
 export async function saveProjectAssetRecords(records: ProjectAssetRecord[]): Promise<void> {
   if (records.length === 0) return;
+  if (isIndexedDbAvailable()) {
+    await getDatabase().assets.bulkPut(records);
+  }
   for (const record of records) {
     memoryAssets.set(record.id, record);
   }
-  if (!isIndexedDbAvailable()) return;
-  await getDatabase().assets.bulkPut(records);
 }
 
 export async function deleteAssetRecord(assetId: string): Promise<void> {
+  if (isIndexedDbAvailable()) {
+    await getDatabase().assets.delete(assetId);
+  }
   memoryAssets.delete(assetId);
-  if (!isIndexedDbAvailable()) return;
-  await getDatabase().assets.delete(assetId);
+}
+
+export function applyMemoryAssetMutations(options: {
+  projectId: string;
+  put?: ProjectAssetRecord[];
+  deleteIds?: string[];
+  replaceAll?: boolean;
+}): void {
+  if (options.replaceAll) {
+    clearMemoryAssets(options.projectId);
+  } else if (options.deleteIds) {
+    for (const id of options.deleteIds) {
+      memoryAssets.delete(id);
+    }
+  }
+  if (options.put) {
+    for (const record of options.put) {
+      memoryAssets.set(record.id, record);
+    }
+  }
 }
 
 export async function deleteProjectAssets(projectId: string): Promise<void> {
@@ -127,11 +150,11 @@ export async function replaceProjectAssets(
   });
 }
 
-export async function duplicateProjectAssets(
+export async function buildDuplicatedProjectAssetRecords(
   sourceProjectId: string,
   targetProjectId: string,
   now = Date.now(),
-): Promise<ProjectAssetMeta[]> {
+): Promise<ProjectAssetRecord[]> {
   const sourceMetas = await listProjectAssetMetas(sourceProjectId);
   if (sourceMetas.length === 0) return [];
 
@@ -149,6 +172,15 @@ export async function duplicateProjectAssets(
       blob: blob.slice(0, blob.size, blob.type || meta.mimeType),
     });
   }
+  return cloned;
+}
+
+export async function duplicateProjectAssets(
+  sourceProjectId: string,
+  targetProjectId: string,
+  now = Date.now(),
+): Promise<ProjectAssetMeta[]> {
+  const cloned = await buildDuplicatedProjectAssetRecords(sourceProjectId, targetProjectId, now);
   await saveProjectAssetRecords(cloned);
   return cloned.map(stripAssetBlob);
 }

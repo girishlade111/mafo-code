@@ -1,5 +1,6 @@
 import type {
   ProjectAssetMeta,
+  ProjectAssetRecord,
   ProjectFile,
   ProjectLanguage,
   ProjectRecord,
@@ -17,10 +18,11 @@ import {
   WORKSPACE_SCHEMA_VERSION,
 } from './db';
 import {
+  applyMemoryAssetMutations,
+  buildDuplicatedProjectAssetRecords,
   clearMemoryAssets,
-  deleteProjectAssets,
-  duplicateProjectAssets,
   listProjectAssetMetas,
+  stripAssetBlob,
 } from './asset-repository';
 import {
   cloneWorkspace,
@@ -472,11 +474,19 @@ export async function loadProject(projectId: string): Promise<LoadProjectResult>
   }
 }
 
+export interface ProjectAssetMutations {
+  put?: ProjectAssetRecord[];
+  deleteIds?: string[];
+  replaceAll?: boolean;
+  expectedAssetRevisions?: Record<string, number>;
+}
+
 export interface SaveProjectOptions {
   updateLastOpened?: boolean;
   requireExisting?: boolean;
   expectedUpdatedAt?: number | null;
   forceOverwrite?: boolean;
+  assetMutations?: ProjectAssetMutations;
 }
 
 export async function saveProject(
@@ -489,7 +499,8 @@ export async function saveProject(
     throw new Error('IndexedDB is not available. Source code cannot be saved locally.');
   }
   const db = getDatabase();
-  const savedProject = await db.transaction('rw', db.projects, db.workspaces, async () => {
+  const assetMutations = options?.assetMutations;
+  const savedProject = await db.transaction('rw', db.projects, db.workspaces, db.assets, async () => {
     const existingProject = await db.projects.get(workspace.id);
     const existingWorkspace = await db.workspaces.get(workspace.id);
 
@@ -513,6 +524,41 @@ export async function saveProject(
       );
     }
 
+    if (!options?.forceOverwrite && assetMutations?.expectedAssetRevisions) {
+      for (const [assetId, expectedRevision] of Object.entries(
+        assetMutations.expectedAssetRevisions,
+      )) {
+        const storedAsset = await db.assets.get(assetId);
+        if (
+          !storedAsset ||
+          storedAsset.projectId !== workspace.id ||
+          storedAsset.revision !== expectedRevision
+        ) {
+          throw new ProjectStorageConflictError(
+            'stale',
+            'A project asset was modified or deleted in another browser tab. Local edits were preserved.',
+            existingProject?.updatedAt,
+          );
+        }
+      }
+    }
+
+    if (assetMutations) {
+      if (assetMutations.replaceAll) {
+        await db.assets.where('projectId').equals(workspace.id).delete();
+      } else if (assetMutations.deleteIds && assetMutations.deleteIds.length > 0) {
+        for (const deleteId of assetMutations.deleteIds) {
+          const storedAsset = await db.assets.get(deleteId);
+          if (storedAsset && storedAsset.projectId === workspace.id) {
+            await db.assets.delete(deleteId);
+          }
+        }
+      }
+      if (assetMutations.put && assetMutations.put.length > 0) {
+        await db.assets.bulkPut(assetMutations.put);
+      }
+    }
+
     const now = Math.max(Date.now(), (existingProject?.updatedAt ?? 0) + 1);
     const nextProject: ProjectRecord = {
       ...project,
@@ -529,6 +575,15 @@ export async function saveProject(
     await db.projects.put(nextProject);
     return nextProject;
   });
+
+  if (assetMutations) {
+    applyMemoryAssetMutations({
+      projectId: workspace.id,
+      put: assetMutations.put,
+      deleteIds: assetMutations.deleteIds,
+      replaceAll: assetMutations.replaceAll,
+    });
+  }
   markInitializedProjectsPref();
   return savedProject;
 }
@@ -538,15 +593,17 @@ export async function renameProjectRecord(projectId: string, name: string): Prom
   if (!trimmed) throw new Error('A project name is required.');
   if (!isIndexedDbAvailable()) return null;
   const db = getDatabase();
-  const existing = await db.projects.get(projectId);
-  if (!existing) return null;
-  const updated: ProjectRecord = {
-    ...existing,
-    name: trimmed,
-    updatedAt: Date.now(),
-  };
-  await db.projects.put(updated);
-  return updated;
+  return db.transaction('rw', db.projects, async () => {
+    const existing = await db.projects.get(projectId);
+    if (!existing) return null;
+    const updated: ProjectRecord = {
+      ...existing,
+      name: trimmed,
+      updatedAt: Math.max(Date.now(), existing.updatedAt + 1),
+    };
+    await db.projects.put(updated);
+    return updated;
+  });
 }
 
 export async function duplicateProjectRecord(
@@ -569,7 +626,8 @@ export async function duplicateProjectRecord(
   cloned.id = newProjectId;
   cloned.updatedAt = now;
 
-  const copiedAssets = await duplicateProjectAssets(sourceProjectId, newProjectId, now);
+  const copiedRecords = await buildDuplicatedProjectAssetRecords(sourceProjectId, newProjectId, now);
+  const copiedAssets = copiedRecords.map(stripAssetBlob);
   const newProject: ProjectRecord = {
     id: newProjectId,
     name: newName.trim() || `${sourceMeta?.name ?? 'Project'} Copy`,
@@ -583,16 +641,17 @@ export async function duplicateProjectRecord(
     schemaVersion: WORKSPACE_SCHEMA_VERSION,
   };
 
-  try {
-    await db.transaction('rw', db.projects, db.workspaces, async () => {
-      await db.workspaces.put(workspaceToRecord(cloned, now));
-      await db.projects.put(newProject);
-    });
-  } catch (error) {
-    // Clean up copied assets if workspace/project write fails so no partial duplicate remains.
-    await deleteProjectAssets(newProjectId).catch(() => undefined);
-    throw error;
-  }
+  await db.transaction('rw', db.projects, db.workspaces, db.assets, async () => {
+    if (copiedRecords.length > 0) {
+      await db.assets.bulkPut(copiedRecords);
+    }
+    await db.workspaces.put(workspaceToRecord(cloned, now));
+    await db.projects.put(newProject);
+  });
+  applyMemoryAssetMutations({
+    projectId: newProjectId,
+    put: copiedRecords,
+  });
 
   return { project: newProject, workspace: cloned, assets: copiedAssets };
 }
