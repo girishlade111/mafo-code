@@ -8,12 +8,14 @@ import { useDiagnosticsStore } from '@/stores/diagnostics-store';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
+
 interface PreviewEngine {
   iframeRef: React.RefObject<HTMLIFrameElement>;
   reload: () => void;
 }
 
 function runtimeProblem(
+  fileId: string | null,
   message: string,
   detail: string,
   line?: number,
@@ -24,7 +26,7 @@ function runtimeProblem(
     severity: 'error',
     origin: 'runtime',
     sourceLabel: 'Runtime',
-    file: 'js',
+    file: fileId,
     line,
     column,
     message,
@@ -34,7 +36,9 @@ function runtimeProblem(
 }
 
 export function usePreviewEngine(): PreviewEngine {
-  const sources = useWorkspaceStore((state) => state.sources);
+  const previewBundle = useWorkspaceStore((state) => state.previewBundle);
+  const sources = previewBundle.sources;
+  const hasEntryPage = Boolean(previewBundle.activeWebsitePageId);
   const previewDebounce = useSettingsStore((state) => state.previewDebounce);
   const keepLogs = useSettingsStore((state) => state.consolePreserveLogs);
   const restartNonce = useRuntimeStore((state) => state.restartNonce);
@@ -89,32 +93,37 @@ export function usePreviewEngine(): PreviewEngine {
     }
   }, []);
 
-  const applyCss = useCallback((css: string) => {
-    const iframe = iframeRef.current;
-    const instanceId = instanceIdRef.current;
-    if (!iframe || !instanceId) return false;
-    const target = iframe.contentWindow;
-    if (!target) return false;
-    if (!readyRef.current || cssTimeoutRef.current !== null) return false;
-    target.postMessage(
-      {
-        __ccHost: 1,
-        instanceId,
-        type: 'css-update',
-        css,
-      },
-      '*',
-    );
-    useRuntimeStore.getState().setStatus('updating');
-    cssTimeoutRef.current = window.setTimeout(() => {
-      cssTimeoutRef.current = null;
-      loadDocument(useWorkspaceStore.getState().sources);
-    }, 750);
-    return true;
-  }, [loadDocument]);
+  const applyCss = useCallback(
+    (css: string) => {
+      const iframe = iframeRef.current;
+      const instanceId = instanceIdRef.current;
+      if (!iframe || !instanceId) return false;
+      const target = iframe.contentWindow;
+      if (!target) return false;
+      if (!readyRef.current || cssTimeoutRef.current !== null) return false;
+      target.postMessage(
+        {
+          __ccHost: 1,
+          instanceId,
+          type: 'css-update',
+          css,
+        },
+        '*',
+      );
+      useRuntimeStore.getState().setStatus('updating');
+      cssTimeoutRef.current = window.setTimeout(() => {
+        cssTimeoutRef.current = null;
+        loadDocument(useWorkspaceStore.getState().sources);
+      }, 750);
+      return true;
+    },
+    [loadDocument],
+  );
 
   const reload = useCallback(() => {
-    loadDocument(useWorkspaceStore.getState().sources);
+    const bundle = useWorkspaceStore.getState().previewBundle;
+    if (!bundle.activeWebsitePageId) return;
+    loadDocument(bundle.sources);
   }, [loadDocument]);
 
   useEffect(() => {
@@ -128,6 +137,7 @@ export function usePreviewEngine(): PreviewEngine {
 
       const runtime = useRuntimeStore.getState();
       const diagnostics = useDiagnosticsStore.getState();
+      const scriptFileId = useWorkspaceStore.getState().previewBundle.scriptFileId;
 
       switch (message.type) {
         case 'console': {
@@ -155,7 +165,7 @@ export function usePreviewEngine(): PreviewEngine {
             stack: stack || undefined,
           });
           diagnostics.setRuntimeProblems([
-            runtimeProblem(text, stack || '', lineno || undefined, colno || undefined),
+            runtimeProblem(scriptFileId, text, stack || '', lineno || undefined, colno || undefined),
           ]);
           runtime.setStatus('error');
           runtime.setLastError(text);
@@ -172,7 +182,7 @@ export function usePreviewEngine(): PreviewEngine {
             stack: stack || undefined,
           });
           diagnostics.setRuntimeProblems([
-            runtimeProblem(`Unhandled promise rejection: ${text}`, stack),
+            runtimeProblem(scriptFileId, `Unhandled promise rejection: ${text}`, stack),
           ]);
           runtime.setStatus('error');
           runtime.setLastError(`Unhandled promise rejection: ${text}`);
@@ -222,6 +232,23 @@ export function usePreviewEngine(): PreviewEngine {
   }, []);
 
   useEffect(() => {
+    if (!hasEntryPage) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (cssTimeoutRef.current !== null) {
+        window.clearTimeout(cssTimeoutRef.current);
+        cssTimeoutRef.current = null;
+      }
+      lastSourcesRef.current = null;
+      readyRef.current = false;
+      useDiagnosticsStore.getState().clearRuntimeProblems();
+      useRuntimeStore.getState().setLastError(null);
+      useRuntimeStore.getState().setStatus('paused');
+      return undefined;
+    }
+
     const previous = lastSourcesRef.current;
 
     if (!previous) {
@@ -248,13 +275,15 @@ export function usePreviewEngine(): PreviewEngine {
         timerRef.current = null;
       }
     };
-  }, [sources, previewDebounce, loadDocument, applyCss]);
+  }, [hasEntryPage, sources, previewDebounce, loadDocument, applyCss]);
 
   const lastRestartRef = useRef(restartNonce);
   useEffect(() => {
     if (restartNonce === lastRestartRef.current) return;
     lastRestartRef.current = restartNonce;
-    loadDocument(useWorkspaceStore.getState().sources);
+    const bundle = useWorkspaceStore.getState().previewBundle;
+    if (!bundle.activeWebsitePageId) return;
+    loadDocument(bundle.sources);
   }, [restartNonce, loadDocument]);
 
   useEffect(

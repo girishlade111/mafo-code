@@ -11,6 +11,7 @@ import {
 import { PREVIEW_PRESETS, PREVIEW_SIZE_LIMITS } from '@/constants/presets';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import { useSettingsStore } from '@/stores/settings-store';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 import type { DeviceKind } from '@/types';
 import { usePreviewEngine } from './usePreviewEngine';
 
@@ -39,6 +40,7 @@ function clampSize(value: number, min: number, max: number): number {
 export function PreviewPanel() {
   const { iframeRef, reload } = usePreviewEngine();
   const status = useRuntimeStore((state) => state.status);
+  const previewBundle = useWorkspaceStore((state) => state.previewBundle);
   const presetId = useSettingsStore((state) => state.previewPresetId);
   const width = useSettingsStore((state) => state.previewWidth);
   const height = useSettingsStore((state) => state.previewHeight);
@@ -278,33 +280,48 @@ export function PreviewPanel() {
         </button>
       </div>
 
-      <div ref={canvasRef} className="preview-canvas">
-        <div
-          className="preview-stage"
-          style={{
-            width: width * scale,
-            height: height * scale,
-          }}
-        >
-          <iframe
-            ref={iframeRef}
-            className="preview-frame"
-            title="Sandboxed live preview"
-            sandbox={SANDBOX}
-            referrerPolicy="no-referrer"
-            style={{
-              width,
-              height,
-              transform: `scale(${scale})`,
-              transformOrigin: 'top left',
-            }}
-          />
-          {fitPreview && scale < 0.99 ? (
-            <span className="preview-scale-note">
-              {Math.round(scale * 100)}% · {width} × {height}
-            </span>
-          ) : null}
+      {previewBundle.unsupportedNotices.length > 0 && previewBundle.activeWebsitePageId ? (
+        <div className="preview-notice" role="status">
+          {previewBundle.unsupportedNotices.join(' · ')}
         </div>
+      ) : null}
+
+      <div ref={canvasRef} className="preview-canvas">
+        {!previewBundle.activeWebsitePageId ? (
+          <div className="preview-empty" role="status">
+            <div className="preview-empty__title">No HTML entry page</div>
+            <p className="preview-empty__text">
+              Create or import an HTML file to preview the workspace.
+            </p>
+          </div>
+        ) : (
+          <div
+            className="preview-stage"
+            style={{
+              width: width * scale,
+              height: height * scale,
+            }}
+          >
+            <iframe
+              ref={iframeRef}
+              className="preview-frame"
+              title="Sandboxed live preview"
+              sandbox={SANDBOX}
+              referrerPolicy="no-referrer"
+              style={{
+                width,
+                height,
+                transform: `scale(${scale})`,
+                transformOrigin: 'top left',
+              }}
+            />
+            {fitPreview && scale < 0.99 ? (
+              <span className="preview-scale-note">
+                {Math.round(scale * 100)}% · {width} × {height}
+              </span>
+            ) : null}
+          </div>
+        )}
       </div>
     </section>
   );
