@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Keyboard, Loader2, CircleAlert } from 'lucide-react';
 import { APP_VERSION } from '@/constants/presets';
-import { SOURCE_FILE_MAP } from '@/constants/files';
+import { LANGUAGE_LABEL } from '@/services/project/project-types';
 import { useDiagnosticsStore, selectErrorCount, selectWarningCount } from '@/stores/diagnostics-store';
 import { useEditorStore } from '@/stores/editor-store';
 import { useSettingsStore } from '@/stores/settings-store';
@@ -22,15 +22,15 @@ interface StatusBarProps {
 
 export function StatusBar({ onOpenShortcuts }: StatusBarProps) {
   const saveStatus = useWorkspaceStore((state) => state.saveStatus);
-  const sources = useWorkspaceStore((state) => state.sources);
-  const activeFile = useSettingsStore((state) => state.activeFile);
+  const workspace = useWorkspaceStore((state) => state.workspace);
   const position = useEditorStore((state) => state.position);
   const errorCount = useDiagnosticsStore(selectErrorCount);
   const warningCount = useDiagnosticsStore(selectWarningCount);
   const update = useSettingsStore((state) => state.update);
 
-  const file = SOURCE_FILE_MAP[activeFile];
-  const bytes = new Blob([sources[activeFile]]).size;
+  const activeFile = workspace.activeFileId ? workspace.files[workspace.activeFileId] ?? null : null;
+  const languageLabel = activeFile ? LANGUAGE_LABEL[activeFile.language] : 'No file';
+  const bytes = activeFile ? new TextEncoder().encode(activeFile.content).length : 0;
 
   return (
     <footer className="statusbar" aria-label="Status bar">
@@ -63,7 +63,9 @@ export function StatusBar({ onOpenShortcuts }: StatusBarProps) {
           Ln {position.line}, Col {position.column}
         </span>
         <span className="statusbar__separator" aria-hidden="true" />
-        <span className="statusbar__item">{file.language}</span>
+        <span className="statusbar__item" title={activeFile?.path}>
+          {languageLabel}
+        </span>
         <span className="statusbar__separator" aria-hidden="true" />
         <span className="statusbar__item statusbar__item--secondary">
           {bytes.toLocaleString()} B

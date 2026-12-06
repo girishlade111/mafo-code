@@ -4,7 +4,7 @@ import type { Problem, ProblemSeverity } from '@/types';
 import { useDiagnosticsStore } from '@/stores/diagnostics-store';
 import { useEditorStore } from '@/stores/editor-store';
 import { useSettingsStore } from '@/stores/settings-store';
-import { SOURCE_FILE_MAP } from '@/constants/files';
+import { useWorkspaceStore } from '@/stores/workspace-store';
 
 type ProblemFilter = 'all' | 'error' | 'warning';
 
@@ -19,18 +19,25 @@ function severityRank(severity: ProblemSeverity): number {
 }
 
 function ProblemRow({ problem }: { problem: Problem }) {
+  const workspace = useWorkspaceStore((state) => state.workspace);
+  const selectFile = useWorkspaceStore((state) => state.selectFile);
   const requestNavigation = useEditorStore((state) => state.requestNavigation);
   const update = useSettingsStore((state) => state.update);
   const Icon = SEVERITY_ICONS[problem.severity];
+
+  const targetFile = problem.file ? workspace.files[problem.file] ?? null : null;
   const location =
-    problem.file && problem.line
-      ? `${SOURCE_FILE_MAP[problem.file].name}:${problem.line}${problem.column ? `:${problem.column}` : ''}`
-      : 'Preview';
+    targetFile && problem.line
+      ? `${targetFile.path}:${problem.line}${problem.column ? `:${problem.column}` : ''}`
+      : targetFile
+        ? targetFile.path
+        : 'Preview';
 
   const open = () => {
-    if (!problem.file) return;
-    update({ activeFile: problem.file, mobileView: 'editor' });
-    requestNavigation(problem.file, problem.line ?? 1, problem.column ?? 1);
+    if (!targetFile) return;
+    selectFile(targetFile.id);
+    update({ activeFile: targetFile.id, mobileView: 'editor' });
+    requestNavigation(targetFile.id, problem.line ?? 1, problem.column ?? 1);
   };
 
   return (
@@ -39,8 +46,8 @@ function ProblemRow({ problem }: { problem: Problem }) {
       className="problem-row"
       data-severity={problem.severity}
       onClick={open}
-      disabled={!problem.file}
-      title={problem.file ? `Open ${location}` : 'This problem is reported by the preview runtime.'}
+      disabled={!targetFile}
+      title={targetFile ? `Open ${location}` : 'This problem is reported by the preview runtime.'}
     >
       <span className="problem-row__icon">
         <Icon size={12} strokeWidth={1.9} aria-hidden="true" />
@@ -63,14 +70,16 @@ function ProblemRow({ problem }: { problem: Problem }) {
 export function ProblemsPanel() {
   const staticProblems = useDiagnosticsStore((state) => state.staticProblems);
   const runtimeProblems = useDiagnosticsStore((state) => state.runtimeProblems);
+  const files = useWorkspaceStore((state) => state.workspace.files);
   const [filter, setFilter] = useState<ProblemFilter>('all');
 
   const all = useMemo(
     () =>
-      [...staticProblems, ...runtimeProblems].sort(
-        (a, b) => severityRank(a.severity) - severityRank(b.severity),
-      ),
-    [staticProblems, runtimeProblems],
+      [
+        ...staticProblems.filter((problem) => !problem.file || Boolean(files[problem.file])),
+        ...runtimeProblems,
+      ].sort((a, b) => severityRank(a.severity) - severityRank(b.severity)),
+    [staticProblems, runtimeProblems, files],
   );
 
   const errors = all.filter((problem) => problem.severity === 'error').length;
@@ -119,7 +128,7 @@ export function ProblemsPanel() {
           <span>
             {all.length > 0
               ? 'No problems match this filter.'
-              : 'HTML, CSS, and JavaScript analysis will appear here.'}
+              : 'HTML, CSS, JavaScript, and JSON analysis will appear here.'}
           </span>
         </div>
       ) : (

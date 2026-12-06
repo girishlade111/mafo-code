@@ -12,7 +12,6 @@ import { SettingsDialog } from '@/features/settings/SettingsDialog';
 import { ShortcutsDialog } from '@/features/settings/ShortcutsDialog';
 import { useAutosave } from '@/hooks/useAutosave';
 import { useTheme } from '@/hooks/useTheme';
-import { SOURCE_FILES } from '@/constants/files';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
@@ -29,7 +28,7 @@ export function App() {
 
   const hydrated = useWorkspaceStore((state) => state.hydrated);
   const hydrate = useWorkspaceStore((state) => state.hydrate);
-  const resetSources = useWorkspaceStore((state) => state.resetSources);
+  const resetWorkspace = useWorkspaceStore((state) => state.resetWorkspace);
   const persistenceEnabled = useWorkspaceStore((state) => state.persistenceEnabled);
   const saveError = useWorkspaceStore((state) => state.saveError);
 
@@ -107,11 +106,13 @@ export function App() {
         setDialog((current) => (current === 'settings' ? null : 'settings'));
         return;
       }
-      if (!event.shiftKey && /^[1-3]$/.test(event.key)) {
-        const target = SOURCE_FILES[Number(event.key) - 1];
-        if (!target) return;
+      if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
+        const wsState = useWorkspaceStore.getState();
+        const targetId = wsState.workspace.fileOrder[Number(event.key) - 1];
+        if (!targetId || !wsState.workspace.files[targetId]) return;
         event.preventDefault();
-        update({ activeFile: target.id });
+        wsState.selectFile(targetId);
+        update({ activeFile: targetId });
       }
     };
 
@@ -122,7 +123,7 @@ export function App() {
   const confirmReset = async () => {
     if (resetting) return;
     setResetting(true);
-    await resetSources();
+    await resetWorkspace();
     setResetting(false);
     setDialog(null);
     runPreview();
@@ -197,7 +198,7 @@ export function App() {
       <Dialog
         open={dialog === 'reset'}
         title="Reset workspace?"
-        description="This replaces index.html, style.css, and script.js with the starter project."
+        description="This replaces all current workspace files with the starter project (index.html, style.css, script.js)."
         onClose={() => setDialog(null)}
         footer={
           <>
@@ -216,7 +217,7 @@ export function App() {
         }
       >
         <div className="dialog-note">
-          Export a ZIP first if you want to keep the current source. Reset cannot be undone.
+          Export a ZIP first if you want to keep the current project. Reset cannot be undone.
         </div>
       </Dialog>
 

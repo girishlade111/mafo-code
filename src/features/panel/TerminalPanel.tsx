@@ -18,8 +18,10 @@ const WELCOME: TerminalEntry[] = [
 ];
 
 export function TerminalPanel() {
-  const sources = useWorkspaceStore((state) => state.sources);
+  const workspace = useWorkspaceStore((state) => state.workspace);
+  const saveStatus = useWorkspaceStore((state) => state.saveStatus);
   const theme = useSettingsStore((state) => state.theme);
+  const previewOpen = useSettingsStore((state) => state.previewOpen);
   const width = useSettingsStore((state) => state.previewWidth);
   const height = useSettingsStore((state) => state.previewHeight);
   const update = useSettingsStore((state) => state.update);
@@ -49,7 +51,9 @@ export function TerminalPanel() {
     setValue('');
 
     const result = executeTerminalCommand(command, {
-      sources,
+      workspace,
+      previewOpen,
+      saveStatus,
       theme,
       width,
       height,
@@ -71,7 +75,11 @@ export function TerminalPanel() {
       return;
     }
     if (result.lines.length === 0) return;
-    setEntries((items) => [...items, entry('command', command), ...result.lines.map((line) => entry(line.kind, line.text))].slice(-400));
+    setEntries((items) =>
+      [...items, entry('command', command), ...result.lines.map((line) => entry(line.kind, line.text))].slice(
+        -400,
+      ),
+    );
   };
 
   const onHistory = (direction: -1 | 1) => {

@@ -1,9 +1,12 @@
 import { APP_VERSION, PREVIEW_SIZE_LIMITS } from '@/constants/presets';
-import type { SourceFiles, TerminalEntryKind, ThemeName } from '@/types';
-import type { Problem } from '@/types';
+import { LANGUAGE_LABEL } from '@/services/project/project-types';
+import { orderedProjectFiles } from '@/services/project/virtual-filesystem';
+import type { Problem, ProjectWorkspace, SaveStatus, TerminalEntryKind, ThemeName } from '@/types';
 
 export interface TerminalContext {
-  sources: SourceFiles;
+  workspace: ProjectWorkspace;
+  previewOpen: boolean;
+  saveStatus: SaveStatus;
   theme: ThemeName;
   width: number;
   height: number;
@@ -31,7 +34,7 @@ const HELP_LINES = [
   '  clear             Clear the terminal',
   '  run               Reload the preview',
   '  status            Show runtime and workspace status',
-  '  files             List source files and sizes',
+  '  files             List project files and sizes',
   '  problems          Count problems and show the panel',
   '  logs              Show console entry count',
   '  size <w> <h>      Set preview dimensions',
@@ -63,36 +66,62 @@ export function executeTerminalCommand(raw: string, context: TerminalContext): T
       return { lines: [{ kind: 'output', text: 'Preview reloaded.' }] };
     }
     case 'status': {
+      const { workspace } = context;
+      const fileCount = workspace.fileOrder.length;
+      const activeFile = workspace.activeFileId ? workspace.files[workspace.activeFileId] : null;
+      const entryFile = workspace.entryFileId ? workspace.files[workspace.entryFileId] : null;
+      const websitePage = workspace.activeWebsitePageId
+        ? workspace.files[workspace.activeWebsitePageId]
+        : null;
       const errors = context.problems.filter((item) => item.severity === 'error').length;
       const warnings = context.problems.filter((item) => item.severity === 'warning').length;
       return {
         lines: linesOf(
+          `Files: ${fileCount}`,
+          `Active file: ${activeFile ? activeFile.path : 'none'}`,
+          `Entry page: ${entryFile ? entryFile.path : 'none'}`,
+          `Active website page: ${websitePage ? websitePage.path : 'none'}`,
+          `Preview: ${context.previewOpen ? 'visible' : 'hidden'} (${context.width} × ${context.height})`,
+          `Save status: ${context.saveStatus}`,
           `Theme: ${context.theme}`,
-          `Viewport: ${context.width} × ${context.height}`,
           `Console entries: ${context.logs}`,
           `Problems: ${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}`,
-          'Sources are saved locally with IndexedDB.',
         ),
       };
     }
-    case 'files':
+    case 'files': {
+      const files = orderedProjectFiles(context.workspace);
+      if (files.length === 0) {
+        return { lines: linesOf('Workspace has no files.') };
+      }
+      const encoder = new TextEncoder();
       return {
-        lines: linesOf(
-          `index.html   ${context.sources.html.length.toLocaleString()} characters`,
-          `style.css    ${context.sources.css.length.toLocaleString()} characters`,
-          `script.js    ${context.sources.js.length.toLocaleString()} characters`,
-        ),
+        lines: files.map((file) => {
+          const bytes = encoder.encode(file.content).length;
+          const tags: string[] = [];
+          if (file.id === context.workspace.activeFileId) tags.push('active');
+          if (file.id === context.workspace.entryFileId) tags.push('entry');
+          const tagSuffix = tags.length > 0 ? ` [${tags.join(', ')}]` : '';
+          return {
+            kind: 'output',
+            text: `${file.path}  (${LANGUAGE_LABEL[file.language]}, ${bytes.toLocaleString()} B)${tagSuffix}`,
+          };
+        }),
       };
+    }
     case 'problems': {
       context.openPanel('problems');
       if (context.problems.length === 0) return { lines: linesOf('No problems detected.') };
       return {
-        lines: context.problems.slice(0, 20).map((problem) => ({
-          kind: problem.severity === 'error' ? 'error' : 'output',
-          text: `[${problem.severity}] ${problem.file ?? 'preview'}:${
-            problem.line ?? '-'
-          } ${problem.message}`,
-        })),
+        lines: context.problems.slice(0, 20).map((problem) => {
+          const filePath = problem.file
+            ? context.workspace.files[problem.file]?.path ?? problem.file
+            : 'preview';
+          return {
+            kind: problem.severity === 'error' ? 'error' : 'output',
+            text: `[${problem.severity}] ${filePath}:${problem.line ?? '-'} ${problem.message}`,
+          };
+        }),
       };
     }
     case 'logs':

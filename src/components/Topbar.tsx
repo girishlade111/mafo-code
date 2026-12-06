@@ -41,6 +41,7 @@ export function Topbar({
   const mobileView = useSettingsStore((state) => state.mobileView);
   const update = useSettingsStore((state) => state.update);
   const saveNow = useWorkspaceStore((state) => state.saveNow);
+  const workspace = useWorkspaceStore((state) => state.workspace);
   const requestRestart = useRuntimeStore((state) => state.requestRestart);
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -48,12 +49,22 @@ export function Topbar({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const projectButton = useRef<HTMLButtonElement>(null);
 
+  const fileCount = workspace.fileOrder.length;
+  const entryFile = workspace.entryFileId ? workspace.files[workspace.entryFileId] : null;
+  const workspaceSummary =
+    fileCount === 0
+      ? 'Empty workspace'
+      : entryFile
+        ? `${fileCount} file${fileCount === 1 ? '' : 's'} · ${entryFile.path}`
+        : `${fileCount} file${fileCount === 1 ? '' : 's'}`;
+
   useEffect(() => {
     if (!menuOpen) return undefined;
     const onPointerDown = (event: MouseEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
     };
-    const items = () => Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    const items = () =>
+      Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
     items()[0]?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -62,13 +73,22 @@ export function Topbar({
         projectButton.current?.focus();
         return;
       }
-      if (!menuRef.current?.contains(document.activeElement) || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      if (
+        !menuRef.current?.contains(document.activeElement) ||
+        !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)
+      ) {
+        return;
+      }
       const options = items();
       if (!options.length) return;
       event.preventDefault();
       const index = options.indexOf(document.activeElement as HTMLButtonElement);
-      const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 :
-        (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+      const next =
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? options.length - 1
+            : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
       options[next]?.focus();
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -86,11 +106,16 @@ export function Topbar({
 
   const exportZip = async () => {
     if (exporting) return;
+    const current = useWorkspaceStore.getState().workspace;
+    if (current.fileOrder.length === 0) {
+      notify('warning', 'There are no files in the workspace to export.');
+      return;
+    }
     setExporting(true);
     setMenuOpen(false);
     projectButton.current?.focus();
     try {
-      const filename = await exportProjectZip(useWorkspaceStore.getState().sources);
+      const filename = await exportProjectZip(current);
       notify('success', `Download started: ${filename}.`);
     } catch {
       notify('error', 'The ZIP export failed. Try again.');
@@ -107,7 +132,7 @@ export function Topbar({
         </span>
         <span className="topbar__name">Code Compiler</span>
         <span className="topbar__label" style={{ color: 'var(--text-muted)', fontSize: 10 }}>
-          index.html · style.css · script.js
+          {workspaceSummary}
         </span>
       </div>
 
@@ -170,7 +195,9 @@ export function Topbar({
           aria-label={previewLabel}
           aria-pressed={previewOpen}
           data-tooltip={previewLabel}
-          onClick={() => update({ previewOpen: !previewOpen, mobileView: previewOpen ? 'editor' : 'preview' })}
+          onClick={() =>
+            update({ previewOpen: !previewOpen, mobileView: previewOpen ? 'editor' : 'preview' })
+          }
         >
           <PanelRight size={14} strokeWidth={1.8} />
         </button>
@@ -182,7 +209,11 @@ export function Topbar({
           data-tooltip={theme === 'dark' ? 'Light theme' : 'Dark theme'}
           onClick={() => update({ theme: theme === 'dark' ? 'light' : 'dark' })}
         >
-          {theme === 'dark' ? <Sun size={14} strokeWidth={1.8} /> : <Moon size={14} strokeWidth={1.8} />}
+          {theme === 'dark' ? (
+            <Sun size={14} strokeWidth={1.8} />
+          ) : (
+            <Moon size={14} strokeWidth={1.8} />
+          )}
         </button>
 
         <button
@@ -205,7 +236,10 @@ export function Topbar({
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             onKeyDown={(event) => {
-              if (event.key === 'ArrowDown' && !menuOpen) { event.preventDefault(); setMenuOpen(true); }
+              if (event.key === 'ArrowDown' && !menuOpen) {
+                event.preventDefault();
+                setMenuOpen(true);
+              }
             }}
             onClick={() => setMenuOpen((value) => !value)}
           >
@@ -231,7 +265,7 @@ export function Topbar({
                 type="button"
                 role="menuitem"
                 className="menu__item"
-                disabled={exporting}
+                disabled={exporting || fileCount === 0}
                 onClick={() => void exportZip()}
               >
                 <ArrowUpFromLine size={13} strokeWidth={1.8} />
