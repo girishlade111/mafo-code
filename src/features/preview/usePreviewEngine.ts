@@ -458,6 +458,7 @@ export function usePreviewEngine(): PreviewEngine {
             id: `cap:${message.payload.capability}:${createId('problem')}`,
             severity: 'warning',
             origin: 'runtime',
+            sourceCategory: 'sandbox-compatibility',
             sourceLabel: 'Compatibility',
             file: wsState.previewBundle.activeWebsitePageId,
             message: message.payload.message,

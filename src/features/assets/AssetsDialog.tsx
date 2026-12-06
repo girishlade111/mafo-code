@@ -3,6 +3,7 @@ import {
   ClipboardCopy,
   Download,
   Film,
+  FolderSearch,
   Image,
   Music,
   Pencil,
@@ -13,11 +14,15 @@ import {
   Type,
 } from 'lucide-react';
 import { Dialog } from '@/components/Dialog';
+import { FilePicker, type ImportMode as PickerMode } from '@/features/archive/FilePicker';
 import { downloadBlob } from '@/services/archive/zip-export';
 import {
   maxBytesForAssetCategory,
+  parseSourceFiles,
   validateAssetSignature,
+  ZipImportError,
 } from '@/services/archive/source-import';
+import { parseProjectZip } from '@/services/archive/zip-import';
 import {
   classifyProjectAsset,
   normalizeProjectPath,
@@ -26,9 +31,11 @@ import {
 } from '@/services/project/project-paths';
 import { ASSET_CATEGORY_LABEL } from '@/services/project/project-types';
 import { runtimeAssetRegistry } from '@/services/runtime/asset-registry';
+import { collectWorkspaceReferencedAssets } from '@/services/runtime/document-builder';
 import { getAssetBlob } from '@/services/storage/asset-repository';
 import { formatByteSize } from '@/services/storage/storage-stats';
 import { notify } from '@/stores/notification-store';
+import { useRuntimeStore } from '@/stores/runtime-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import type { AssetCategory, ImportAssetCandidate, ProjectAssetMeta } from '@/types';
 
@@ -92,26 +99,63 @@ export function AssetsDialog({ open, onClose }: AssetsDialogProps) {
 }
 
 function AssetsSession({ onClose }: { onClose: () => void }) {
+  const workspace = useWorkspaceStore((state) => state.workspace);
   const assets = useWorkspaceStore((state) => state.assets);
   const addAssets = useWorkspaceStore((state) => state.addAssets);
   const replaceAssetFile = useWorkspaceStore((state) => state.replaceAssetFile);
   const renameAsset = useWorkspaceStore((state) => state.renameAsset);
   const deleteAsset = useWorkspaceStore((state) => state.deleteAsset);
+  const requestRestart = useRuntimeStore((state) => state.requestRestart);
 
   const [filter, setFilter] = useState<AssetFilter>('all');
   const [query, setQuery] = useState('');
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
   const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [recoveryMode, setRecoveryMode] = useState<PickerMode>('folder');
+  const [recoveryCandidates, setRecoveryCandidates] = useState<ImportAssetCandidate[] | null>(null);
+  const [replaceExistingOnRecover, setReplaceExistingOnRecover] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const recoveryAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => recoveryAbortRef.current?.abort(), []);
 
   const assetList = useMemo(
     () => Object.values(assets).sort((a, b) => a.path.localeCompare(b.path)),
     [assets],
   );
+
+  const existingAssetPaths = useMemo(
+    () => new Set(assetList.map((a) => a.path)),
+    [assetList],
+  );
+
+  const missingReferencedPaths = useMemo(() => {
+    const referenced = collectWorkspaceReferencedAssets(workspace);
+    return [...referenced].filter((path) => !existingAssetPaths.has(path)).sort();
+  }, [workspace, existingAssetPaths]);
+
+  const missingSet = useMemo(() => new Set(missingReferencedPaths), [missingReferencedPaths]);
+
+  const recoverySummary = useMemo(() => {
+    if (!recoveryCandidates) return null;
+    const matchedMissing = recoveryCandidates.filter((a) => missingSet.has(a.path));
+    const existingCount = recoveryCandidates.filter((a) => existingAssetPaths.has(a.path)).length;
+    const toImport = replaceExistingOnRecover
+      ? recoveryCandidates
+      : recoveryCandidates.filter((a) => !existingAssetPaths.has(a.path));
+    return {
+      totalFound: recoveryCandidates.length,
+      matchedMissingCount: matchedMissing.length,
+      existingCount,
+      toImportCount: toImport.length,
+      toImport,
+    };
+  }, [recoveryCandidates, missingSet, existingAssetPaths, replaceExistingOnRecover]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -168,16 +212,66 @@ function AssetsSession({ onClose }: { onClose: () => void }) {
 
       if (candidates.length > 0) {
         const result = await addAssets(candidates, { conflict: 'rename' });
-        notify(
-          'success',
-          `Added ${result.added} asset${result.added === 1 ? '' : 's'}.`,
-        );
+        requestRestart();
+        notify('success', `Added ${result.added} asset${result.added === 1 ? '' : 's'}.`);
       }
       if (skipped.length > 0) {
         setError(`Skipped: ${skipped.join(', ')}.`);
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not add assets.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecoverySelect = async (files: File[], mode: PickerMode) => {
+    recoveryAbortRef.current?.abort();
+    const controller = new AbortController();
+    recoveryAbortRef.current = controller;
+    setRecoveryMode(mode);
+    setBusy(true);
+    setError(null);
+    setRecoveryCandidates(null);
+    try {
+      const first = files[0];
+      if (!first) return;
+      const parsed =
+        mode === 'zip'
+          ? await parseProjectZip(first, controller.signal)
+          : await parseSourceFiles(files, mode === 'folder', controller.signal);
+      if (controller.signal.aborted) return;
+      if (parsed.assets.length === 0) {
+        setError('No supported SVG, image, font, audio, or video assets were found in the selection.');
+        return;
+      }
+      setRecoveryCandidates(parsed.assets);
+    } catch (caught) {
+      if (!controller.signal.aborted) {
+        setError(caught instanceof ZipImportError ? caught.message : 'Could not scan selection for assets.');
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
+
+  const applyMissingAssetRecovery = async () => {
+    if (!recoverySummary || recoverySummary.toImportCount === 0 || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await addAssets(recoverySummary.toImport, {
+        conflict: replaceExistingOnRecover ? 'overwrite' : 'skip',
+      });
+      requestRestart();
+      notify(
+        'success',
+        `Recovered ${result.added + result.updated} asset${result.added + result.updated === 1 ? '' : 's'} (${recoverySummary.matchedMissingCount} matched missing references). Source files preserved.`,
+      );
+      setRecoveryCandidates(null);
+      setRecoveryOpen(false);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not save recovered assets.');
     } finally {
       setBusy(false);
     }
@@ -197,6 +291,7 @@ function AssetsSession({ onClose }: { onClose: () => void }) {
         return;
       }
       await replaceAssetFile(target.id, new File([bytes], target.name, { type: target.mimeType }));
+      requestRestart();
       notify('success', `Replaced ${target.path}.`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not replace asset.');
@@ -212,6 +307,7 @@ function AssetsSession({ onClose }: { onClose: () => void }) {
     try {
       const updated = await renameAsset(renaming.id, renaming.value);
       setRenaming(null);
+      requestRestart();
       notify('success', `Renamed asset to ${updated.path}.`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not rename asset.');
@@ -244,6 +340,7 @@ function AssetsSession({ onClose }: { onClose: () => void }) {
     setError(null);
     try {
       await deleteAsset(asset.id);
+      requestRestart();
       notify('info', `Deleted asset ${asset.path}.`);
     } finally {
       setBusy(false);
@@ -291,6 +388,19 @@ function AssetsSession({ onClose }: { onClose: () => void }) {
             <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
             Add assets
           </button>
+          <button
+            type="button"
+            className={`ui-button ui-button--bordered${recoveryOpen ? ' is-active' : ''}`}
+            disabled={busy}
+            onClick={() => {
+              setRecoveryOpen((v) => !v);
+              setRecoveryCandidates(null);
+              setError(null);
+            }}
+          >
+            <FolderSearch size={13} strokeWidth={1.8} aria-hidden="true" />
+            Import missing assets
+          </button>
           <span className="preview-toolbar__spacer" />
           <button type="button" className="ui-button ui-button--primary" onClick={onClose}>
             Done
@@ -298,6 +408,115 @@ function AssetsSession({ onClose }: { onClose: () => void }) {
         </>
       }
     >
+      {missingReferencedPaths.length > 0 && !recoveryOpen ? (
+        <div className="dialog-note" role="status" style={{ marginBottom: 10 }}>
+          <div>
+            {missingReferencedPaths.length} referenced asset
+            {missingReferencedPaths.length === 1 ? ' is' : 's are'} missing from project storage
+            (for example: <code>{missingReferencedPaths[0]}</code>). Edited source files will stay
+            untouched when importing missing assets.
+          </div>
+          <div style={{ marginTop: 8 }}>
+            <button
+              type="button"
+              className="ui-button ui-button--bordered ui-button--small"
+              onClick={() => setRecoveryOpen(true)}
+            >
+              <FolderSearch size={12} strokeWidth={1.8} aria-hidden="true" />
+              Import missing assets from folder or ZIP
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {recoveryOpen ? (
+        <section
+          className="storage-summary"
+          aria-label="Import missing assets"
+          style={{ marginBottom: 12 }}
+        >
+          <div className="storage-summary__row">
+            <span className="storage-summary__label">
+              Recover missing project assets (preserves all edited source files)
+            </span>
+            <div className="import-modes" role="group" aria-label="Recovery source">
+              {(
+                [
+                  ['folder', 'Folder'],
+                  ['zip', 'ZIP'],
+                  ['files', 'Files'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={recoveryMode === key}
+                  className="ui-button ui-button--bordered ui-button--small"
+                  disabled={busy}
+                  onClick={() => {
+                    setRecoveryMode(key);
+                    setRecoveryCandidates(null);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <FilePicker
+            mode={recoveryMode}
+            disabled={busy}
+            onSelect={(files, mode) => void handleRecoverySelect(files, mode)}
+            onError={(msg) => setError(msg)}
+          />
+
+          {recoverySummary ? (
+            <div className="dialog-note dialog-note--info" role="status">
+              <div>
+                Found {recoverySummary.totalFound} asset
+                {recoverySummary.totalFound === 1 ? '' : 's'}:{' '}
+                {recoverySummary.matchedMissingCount} match missing project references,{' '}
+                {recoverySummary.existingCount} already present.
+              </div>
+              <div className="import-replace-actions" style={{ marginTop: 8 }}>
+                <label className="import-confirm-check">
+                  <input
+                    type="checkbox"
+                    checked={replaceExistingOnRecover}
+                    disabled={busy}
+                    onChange={(event) => setReplaceExistingOnRecover(event.target.checked)}
+                  />
+                  <span>Replace existing assets</span>
+                </label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="ui-button ui-button--bordered ui-button--small"
+                    disabled={busy}
+                    onClick={() => {
+                      setRecoveryCandidates(null);
+                      setRecoveryOpen(false);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-button ui-button--bordered ui-button--small"
+                    disabled={busy || recoverySummary.toImportCount === 0}
+                    onClick={() => void applyMissingAssetRecovery()}
+                  >
+                    Import {recoverySummary.toImportCount} asset
+                    {recoverySummary.toImportCount === 1 ? '' : 's'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
       <div className="assets-toolbar">
         <input
           type="search"
@@ -334,7 +553,7 @@ function AssetsSession({ onClose }: { onClose: () => void }) {
             {assetList.length === 0 ? 'No project assets yet' : 'No matching assets'}
           </span>
           <span>
-            Add images, SVGs, fonts, audio, or video files, or import a website folder or ZIP.
+            Add images, SVGs, fonts, audio, or video files, or recover them from a folder or ZIP.
           </span>
         </div>
       ) : (
