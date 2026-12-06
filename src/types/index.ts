@@ -4,17 +4,24 @@ export type ProjectLanguage = 'html' | 'css' | 'javascript' | 'json' | 'markdown
 
 export interface ProjectFile {
   id: string;
+  name: string;
   path: string;
-  content: string;
   language: ProjectLanguage;
+  content: string;
+  revision: number;
+  createdAt: number;
   updatedAt: number;
 }
 
 export interface ProjectWorkspace {
+  id: string;
+  schemaVersion: number;
   files: Record<string, ProjectFile>;
   fileOrder: string[];
-  activeFileId: string;
-  entryFileId: string;
+  activeFileId: string | null;
+  entryFileId: string | null;
+  activeWebsitePageId: string | null;
+  updatedAt: number;
 }
 
 /**
@@ -31,8 +38,9 @@ export interface WorkspaceRecord {
   id: string;
   files: ProjectFile[];
   fileOrder: string[];
-  activeFileId: string;
-  entryFileId: string;
+  activeFileId: string | null;
+  entryFileId: string | null;
+  activeWebsitePageId?: string | null;
   updatedAt: number;
   schemaVersion: number;
   /** Legacy v1 fields, read only during migration. */
@@ -146,11 +154,12 @@ export interface ImportResult {
 
 export type ImportMode = 'merge' | 'replace';
 
-export type ImportConflict = 'skip' | 'overwrite';
+export type ImportConflict = 'skip' | 'overwrite' | 'rename';
 
 export interface ImportApplyOptions {
   mode: ImportMode;
   conflict: ImportConflict;
+  conflictDecisions?: Record<string, ImportConflict>;
   entryPath?: string | null;
 }
 
@@ -158,4 +167,5 @@ export interface ImportApplyResult {
   added: number;
   updated: number;
   skipped: number;
+  renamed: number;
 }

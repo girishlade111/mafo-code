@@ -1,13 +1,16 @@
 import type { ProjectFile, ProjectWorkspace, SourceFiles } from '@/types';
 import { resolveProjectReference } from './project-paths';
-import { orderedProjectFiles } from './virtual-filesystem';
+import { isLegacyThreeFileWorkspace, LEGACY_FILE_IDS, orderedProjectFiles } from './virtual-filesystem';
 
 export interface PreviewBundle {
   sources: SourceFiles;
   entryFileId: string | null;
+  activeWebsitePageId: string | null;
   scriptFileId: string | null;
   styleFileIds: string[];
   scriptFileIds: string[];
+  missingReferences: string[];
+  unsupportedNotices: string[];
 }
 
 const CANONICAL_STYLE = 'style.css';
@@ -38,11 +41,17 @@ function rewriteEntryHtml(
   html: string,
   entryPath: string,
   byPath: Map<string, ProjectFile>,
-): { html: string; styleFiles: ProjectFile[]; scriptFiles: ProjectFile[] } {
+): {
+  html: string;
+  styleFiles: ProjectFile[];
+  scriptFiles: ProjectFile[];
+  missingReferences: string[];
+} {
   const styleFiles: ProjectFile[] = [];
   const scriptFiles: ProjectFile[] = [];
   const seenStyles = new Set<string>();
   const seenScripts = new Set<string>();
+  const missingReferences = new Set<string>();
 
   const rewritten = html.replace(/<link\b[^>]*>/gi, (tag) => {
     if (!/\brel\s*=\s*(?:"[^"]*\bstylesheet\b[^"]*"|'[^']*\bstylesheet\b[^']*')/i.test(tag)) {
@@ -52,7 +61,10 @@ function rewriteEntryHtml(
     if (!href || isExternal(href)) return tag;
     const resolved = resolveProjectReference(href, entryPath);
     const file = resolved ? byPath.get(resolved) : null;
-    if (!file || file.language !== 'css') return tag;
+    if (!file || file.language !== 'css') {
+      if (resolved) missingReferences.add(resolved);
+      return tag;
+    }
     if (!seenStyles.has(file.id)) {
       seenStyles.add(file.id);
       styleFiles.push(file);
@@ -60,12 +72,15 @@ function rewriteEntryHtml(
     return `<link rel="stylesheet" href="${CANONICAL_STYLE}">`;
   });
 
-  const withScripts = rewritten.replace(/<script\b([^>]*)>/gi, (tag, attributes: string) => {
+  const withScripts = rewritten.replace(/<script\b([^>]*)>/gi, (tag) => {
     const src = attribute(tag, 'src');
     if (!src || isExternal(src)) return tag;
     const resolved = resolveProjectReference(src, entryPath);
     const file = resolved ? byPath.get(resolved) : null;
-    if (!file || file.language !== 'javascript') return tag;
+    if (!file || file.language !== 'javascript') {
+      if (resolved) missingReferences.add(resolved);
+      return tag;
+    }
     if (!seenScripts.has(file.id)) {
       seenScripts.add(file.id);
       scriptFiles.push(file);
@@ -76,52 +91,79 @@ function rewriteEntryHtml(
       : `<script src="${CANONICAL_SCRIPT}">`;
   });
 
-  return { html: withScripts, styleFiles, scriptFiles };
-}
-
-function collectFallback(
-  files: ProjectFile[],
-  language: ProjectFile['language'],
-  entryId: string | null,
-): ProjectFile[] {
-  return files.filter((file) => file.language === language && file.id !== entryId);
+  return {
+    html: withScripts,
+    styleFiles,
+    scriptFiles,
+    missingReferences: [...missingReferences],
+  };
 }
 
 /**
- * Derive the single-page preview inputs from the multi-file workspace.
+ * Derive single-page preview inputs from the multi-file workspace.
  *
- * The adapter keeps the sandbox runtime single-page: local HTML references are
- * rewritten to the canonical preview names and every referenced CSS/JS file is
- * concatenated in project order. When the entry page has no local references,
- * all stylesheets and scripts are included so an unlinked file still previews.
+ * Explicit local stylesheet and script links in the active entry HTML page are
+ * resolved via the virtual filesystem. Migrated legacy three-file workspaces
+ * retain their implicit style.css/script.js fallback when tags are omitted.
+ * Unreferenced CSS/JS files in non-legacy multi-file projects are not blindly
+ * injected into the preview document.
  */
 export function derivePreviewBundle(workspace: ProjectWorkspace): PreviewBundle {
   const files = orderedProjectFiles(workspace);
   const byPath = indexFiles(workspace);
+
+  const preferredId = workspace.activeWebsitePageId ?? workspace.entryFileId;
+  const preferredFile = preferredId ? workspace.files[preferredId] : undefined;
+  const entryFallback = workspace.entryFileId ? workspace.files[workspace.entryFileId] : undefined;
   const entry =
-    workspace.files[workspace.entryFileId]?.language === 'html'
-      ? workspace.files[workspace.entryFileId]
-      : files.find((file) => file.language === 'html') ?? null;
+    preferredFile?.language === 'html'
+      ? preferredFile
+      : entryFallback?.language === 'html'
+        ? entryFallback
+        : files.find((file) => file.language === 'html') ?? null;
 
   if (!entry) {
     return {
       sources: { html: '', css: '', js: '' },
       entryFileId: null,
+      activeWebsitePageId: null,
       scriptFileId: null,
       styleFileIds: [],
       scriptFileIds: [],
+      missingReferences: [],
+      unsupportedNotices: files.length > 0 ? ['No HTML entry page in workspace.'] : [],
     };
   }
 
   const rewritten = rewriteEntryHtml(entry.content, entry.path, byPath);
+  const legacy = isLegacyThreeFileWorkspace(workspace);
+
   const styleFiles =
     rewritten.styleFiles.length > 0
       ? rewritten.styleFiles
-      : collectFallback(files, 'css', entry.id);
+      : legacy && workspace.files[LEGACY_FILE_IDS.css]
+        ? [workspace.files[LEGACY_FILE_IDS.css]]
+        : [];
+
   const scriptFiles =
     rewritten.scriptFiles.length > 0
       ? rewritten.scriptFiles
-      : collectFallback(files, 'javascript', entry.id);
+      : legacy && workspace.files[LEGACY_FILE_IDS.js]
+        ? [workspace.files[LEGACY_FILE_IDS.js]]
+        : [];
+
+  const unsupportedNotices: string[] = [];
+  const htmlCount = files.filter((file) => file.language === 'html').length;
+  if (htmlCount > 1) {
+    unsupportedNotices.push(
+      `Previewing ${entry.path} (multi-page navigation runs in a later phase).`,
+    );
+  }
+  if (rewritten.missingReferences.length > 0) {
+    unsupportedNotices.push(
+      `Unresolved local reference${rewritten.missingReferences.length === 1 ? '' : 's'}: ${rewritten.missingReferences.join(', ')}.`,
+    );
+  }
 
   return {
     sources: {
@@ -129,10 +171,13 @@ export function derivePreviewBundle(workspace: ProjectWorkspace): PreviewBundle 
       css: styleFiles.map((file) => file.content).join('\n\n'),
       js: scriptFiles.map((file) => file.content).join('\n\n'),
     },
-    entryFileId: entry.id,
+    entryFileId: workspace.entryFileId,
+    activeWebsitePageId: entry.id,
     scriptFileId: scriptFiles[0]?.id ?? null,
     styleFileIds: styleFiles.map((file) => file.id),
     scriptFileIds: scriptFiles.map((file) => file.id),
+    missingReferences: rewritten.missingReferences,
+    unsupportedNotices,
   };
 }
 

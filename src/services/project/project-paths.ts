@@ -42,8 +42,11 @@ export function normalizeProjectPath(raw: string): string {
   if (trimmed.includes('\u0000') || INVALID_CHARACTERS.test(trimmed)) {
     throw new ProjectPathError('The file path contains characters that are not allowed.');
   }
-  if (/^[a-z]:/i.test(trimmed) || trimmed.startsWith('//')) {
+  if (/^[a-z]:/i.test(trimmed) || trimmed.startsWith('/')) {
     throw new ProjectPathError('Absolute paths are not allowed.');
+  }
+  if (trimmed.endsWith('/')) {
+    throw new ProjectPathError('A file name is required.');
   }
   const segments: string[] = [];
   for (const segment of trimmed.split('/')) {
