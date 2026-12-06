@@ -174,12 +174,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 
       <section className="dialog-section">
         <h3 className="dialog-section__title">Preview</h3>
-        <Toggle
-          label="Auto-update preview"
-          hint="CSS updates in place; HTML and JavaScript reload the frame."
-          checked={settings.autoPreview}
-          onChange={(autoPreview) => update({ autoPreview })}
-        />
+        <p className="dialog-note">Preview updates automatically while open.</p>
         <div className="field">
           <label className="field__label" htmlFor="settings-preview-debounce">
             Update delay

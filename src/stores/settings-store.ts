@@ -19,6 +19,7 @@ const LAYOUT_DEFAULTS = {
   splitRatio: DEFAULT_PREFERENCES.splitRatio,
   panelHeight: DEFAULT_PREFERENCES.panelHeight,
   panelOpen: DEFAULT_PREFERENCES.panelOpen,
+  previewOpen: DEFAULT_PREFERENCES.previewOpen,
   panelTab: DEFAULT_PREFERENCES.panelTab,
   fitPreview: DEFAULT_PREFERENCES.fitPreview,
 } satisfies Partial<Preferences>;

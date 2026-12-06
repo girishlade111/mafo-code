@@ -151,43 +151,24 @@ export function buildPreviewDocument(sources: SourceFiles, options: PreviewDocum
  * Local stylesheet and script references are added only when missing.
  */
 export function buildExportHtml(html: string): string {
-  if (typeof DOMParser === 'undefined') {
-    throw new Error('DOMParser is not available in this environment.');
+  if (typeof DOMParser === 'undefined') throw new Error('DOMParser is not available.');
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll('[data-code-compiler]').forEach((node) => node.remove());
+  ensureHeadMetadata(doc);
+  const canonical = (value: string | null, name: string) => {
+    const path = value?.trim().split(/[?#]/, 1)[0] ?? '';
+    return path === name || path === './' + name || path === '/' + name;
+  };
+  if (!Array.from(doc.querySelectorAll('link[rel~="stylesheet"][href]')).some((link) => canonical(link.getAttribute('href'), 'style.css'))) {
+    const link = doc.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'style.css';
+    doc.head.appendChild(link);
   }
-
-  const trimmed = html.trim();
-  const looksLikeFullDocument = /<!doctype|<html[\s>]/i.test(trimmed);
-  if (!trimmed) {
-    return '<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>Code Compiler Project</title>\n  <link rel="stylesheet" href="style.css" />\n</head>\n<body>\n  <script src="script.js"></script>\n</body>\n</html>\n';
+  if (!Array.from(doc.querySelectorAll('script[src]')).some((script) => canonical(script.getAttribute('src'), 'script.js'))) {
+    const script = doc.createElement('script');
+    script.src = 'script.js';
+    doc.body.appendChild(script);
   }
-
-  if (!looksLikeFullDocument) {
-    return `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>Code Compiler Project</title>\n  <link rel="stylesheet" href="style.css" />\n</head>\n<body>\n${html}\n  <script src="script.js"></script>\n</body>\n</html>\n`;
-  }
-
-  let result = html;
-  const hasStyle = /<link\b[^>]*\bhref\s*=\s*["'](?:\.\/)?style\.css["'][^>]*>/i.test(result);
-  const hasScript = /<script\b[^>]*\bsrc\s*=\s*["'](?:\.\/)?script\.js["'][^>]*>/i.test(result);
-
-  if (!hasStyle) {
-    const link = '  <link rel="stylesheet" href="style.css" />';
-    if (/<\/head\s*>/i.test(result)) {
-      result = result.replace(/<\/head\s*>/i, `${link}\n</head>`);
-    } else if (/<head\b[^>]*>/i.test(result)) {
-      result = result.replace(/<head\b[^>]*>/i, (match) => `${match}\n${link}`);
-    } else {
-      result = result.replace(/<html\b[^>]*>/i, (match) => `${match}\n<head>\n${link}\n</head>`);
-    }
-  }
-
-  if (!hasScript) {
-    const script = '  <script src="script.js"></script>';
-    if (/<\/body\s*>/i.test(result)) {
-      result = result.replace(/<\/body\s*>/i, `${script}\n</body>`);
-    } else {
-      result += `\n${script}\n`;
-    }
-  }
-
-  return result;
+  return `${serializeDoctype(doc)}\n${doc.documentElement.outerHTML}`;
 }

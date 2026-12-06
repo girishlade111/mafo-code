@@ -36,12 +36,14 @@ export function App() {
   const splitRatio = useSettingsStore((state) => state.splitRatio);
   const panelHeight = useSettingsStore((state) => state.panelHeight);
   const panelOpen = useSettingsStore((state) => state.panelOpen);
+  const previewOpen = useSettingsStore((state) => state.previewOpen);
   const mobileView = useSettingsStore((state) => state.mobileView);
   const update = useSettingsStore((state) => state.update);
   const requestRestart = useRuntimeStore((state) => state.requestRestart);
 
   const [dialog, setDialog] = useState<DialogName>(null);
   const [resetting, setResetting] = useState(false);
+  const closeDialog = useCallback(() => setDialog(null), []);
 
   useEffect(() => {
     void hydrate();
@@ -148,22 +150,26 @@ export function App() {
       <div className="workspace">
         <div
           className="editor-column"
-          data-visible={mobileView === 'editor'}
-          style={{ width: `${splitRatio * 100}%` }}
+          data-visible={!previewOpen || mobileView === 'editor'}
+          style={{ width: previewOpen ? `${splitRatio * 100}%` : '100%', flex: previewOpen ? undefined : '1 1 auto' }}
         >
           <EditorPane />
         </div>
-        <SplitHandle
-          orientation="vertical"
-          value={splitRatio}
-          min={0.25}
-          max={0.75}
-          label="Resize editor and preview"
-          onChange={(value) => update({ splitRatio: value })}
-        />
-        <div className="preview-column" data-visible={mobileView === 'preview'}>
-          <PreviewPanel />
-        </div>
+        {previewOpen && (
+          <>
+            <SplitHandle
+              orientation="vertical"
+              value={splitRatio}
+              min={0.25}
+              max={0.75}
+              label="Resize editor and preview"
+              onChange={(value) => update({ splitRatio: value })}
+            />
+            <div className="preview-column" data-visible={mobileView === 'preview'}>
+              <PreviewPanel />
+            </div>
+          </>
+        )}
       </div>
 
       {panelOpen ? (
@@ -186,7 +192,7 @@ export function App() {
 
       <SettingsDialog open={dialog === 'settings'} onClose={() => setDialog(null)} />
       <ShortcutsDialog open={dialog === 'shortcuts'} onClose={() => setDialog(null)} />
-      <ImportDialog open={dialog === 'import'} onClose={() => setDialog(null)} />
+      <ImportDialog open={dialog === 'import'} onClose={closeDialog} />
 
       <Dialog
         open={dialog === 'reset'}

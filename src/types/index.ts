@@ -107,6 +107,8 @@ export interface ImportCandidate {
   path: string;
   name: string;
   content: string;
+  size?: number;
+  origin?: 'file' | 'folder' | 'zip';
 }
 
 export interface ImportResult {

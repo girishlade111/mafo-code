@@ -1,53 +1,60 @@
-import { useEffect, useState } from 'react';
-import { FileArchive, FileCode2, Hash, Braces } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { FileCode2, Hash, Braces, X } from 'lucide-react';
 import type { ImportMapping, ImportResult, SourceFileId } from '@/types';
 import { SOURCE_FILE_MAP } from '@/constants/files';
-import {
-  buildImportedSources,
-  parseProjectZip,
-  ZipImportError,
-} from '@/services/archive/zip-import';
+import { buildImportedSources, parseSourceFiles, ZipImportError } from '@/services/archive/source-import';
+import { parseProjectZip } from '@/services/archive/zip-import';
 import { useWorkspaceStore } from '@/stores/workspace-store';
+import { useSettingsStore } from '@/stores/settings-store';
 import { notify } from '@/stores/notification-store';
 import { Dialog } from '@/components/Dialog';
+import { FilePicker, type ImportMode } from './FilePicker';
 
-const FILE_ICONS = {
-  html: FileCode2,
-  css: Hash,
-  js: Braces,
-} as const;
+const IDS = ['html', 'css', 'js'] as const;
+const MODES = [['files', 'Files'], ['folder', 'Folder'], ['zip', 'ZIP archive']] as const;
+const ICONS = { html: FileCode2, css: Hash, js: Braces };
+const KEEP: ImportMapping = { html: 'keep', css: 'keep', js: 'keep' };
+const formatSize = (bytes: number) => bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
 
-const EMPTY_MAPPING: ImportMapping = { html: 'keep', css: 'keep', js: 'keep' };
-
-interface ImportDialogProps {
-  open: boolean;
-  onClose: () => void;
-}
+interface ImportDialogProps { open: boolean; onClose: () => void }
 
 export function ImportDialog({ open, onClose }: ImportDialogProps) {
-  const applySources = useWorkspaceStore((state) => state.applySources);
+  return open ? <ImportSession onClose={onClose} /> : null;
+}
+
+function ImportSession({ onClose }: Pick<ImportDialogProps, 'onClose'>) {
+  const [mode, setMode] = useState<ImportMode>('files');
   const [result, setResult] = useState<ImportResult | null>(null);
-  const [mapping, setMapping] = useState<ImportMapping>(EMPTY_MAPPING);
-  const [error, setError] = useState<string | null>(null);
+  const [mapping, setMapping] = useState<ImportMapping>(KEEP);
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const committing = useRef(false);
+  const sources = useWorkspaceStore((state) => state.sources);
+  useEffect(() => () => request.current?.abort(), []);
 
-  useEffect(() => {
-    if (open) return;
+  const reset = () => {
+    request.current?.abort();
     setResult(null);
-    setMapping(EMPTY_MAPPING);
+    setMapping(KEEP);
     setError(null);
     setBusy(false);
-    setImporting(false);
-  }, [open]);
+  };
 
-  const handleFile = async (file: File | undefined) => {
-    if (!file) return;
+  const select = async (files: File[], nextMode: ImportMode) => {
+    reset();
+    setMode(nextMode);
+    const controller = new AbortController();
+    request.current = controller;
     setBusy(true);
-    setError(null);
-    setResult(null);
     try {
-      const parsed = await parseProjectZip(file);
+      const first = files[0];
+      if (!first) return;
+      const parsed = nextMode === 'zip'
+        ? await parseProjectZip(first, controller.signal)
+        : await parseSourceFiles(files, nextMode === 'folder', controller.signal);
+      if (controller.signal.aborted) return;
       setResult(parsed);
       setMapping({
         html: parsed.suggested.html ?? 'keep',
@@ -55,145 +62,93 @@ export function ImportDialog({ open, onClose }: ImportDialogProps) {
         js: parsed.suggested.js ?? 'keep',
       });
     } catch (caught) {
-      setError(
-        caught instanceof ZipImportError || caught instanceof Error
-          ? caught.message
-          : 'The archive could not be imported.',
-      );
+      if (!controller.signal.aborted) setError(caught instanceof ZipImportError ? caught.message : 'Could not read the selection.');
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   };
 
-  const applyImport = async () => {
-    if (!result || importing) return;
+  const remove = (id: SourceFileId, path: string) => {
+    if (!result) return;
+    setResult({ ...result, candidates: { ...result.candidates, [id]: result.candidates[id].filter((item) => item.path !== path) } });
+    if (mapping[id] === path) setMapping({ ...mapping, [id]: 'keep' });
+  };
+
+  const picked = IDS.filter((id) => result?.candidates[id].some((item) => item.path === mapping[id]));
+  const changed = IDS.filter((id) => mapping[id] !== 'keep');
+  const count = result ? IDS.reduce((total, id) => total + result.candidates[id].length, 0) : 0;
+  const close = useCallback(() => { if (!committing.current) onClose(); }, [onClose]);
+
+  const apply = async () => {
+    if (!result || !picked.length || committing.current || busy) return;
+    committing.current = true;
     setImporting(true);
     const partial = buildImportedSources(result, mapping);
-    const changed = Object.keys(partial).length;
-    if (changed === 0) {
-      notify('info', 'Nothing was imported because every file was set to keep.');
-      setImporting(false);
-      onClose();
-      return;
-    }
-    const ok = await applySources(partial, { persist: true });
-    setImporting(false);
-    if (!ok) {
-      notify('error', 'Files were loaded but could not be saved locally.');
-      onClose();
-      return;
-    }
-    const importedCount = Object.values(mapping).filter(
-      (value) => value !== 'keep' && value !== 'clear',
-    ).length;
-    notify('success', `Imported ${importedCount} file${importedCount === 1 ? '' : 's'} from ZIP.`);
+    const save = useWorkspaceStore.getState().applySources(partial, { persist: true });
+    if (changed.length === 1 && picked[0]) useSettingsStore.getState().update({ activeFile: picked[0] });
+    const ok = await save;
+    notify(ok ? 'success' : 'error', ok ? 'Imported sources saved locally.' : 'Sources imported but could not be saved locally. Export a ZIP to keep them.');
     onClose();
   };
 
   return (
-    <Dialog
-      open={open}
-      title="Import project"
-      description="Choose a ZIP archive. Only HTML, CSS, and JavaScript files are read."
-      wide
-      onClose={onClose}
-      footer={
-        <>
-          <button type="button" className="ui-button ui-button--bordered" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="ui-button ui-button--primary"
-            disabled={!result || importing}
-            onClick={() => void applyImport()}
-          >
-            {importing ? 'Importing…' : 'Import files'}
-          </button>
-        </>
-      }
-    >
-      <div className="field field--stack">
-        <label className="field__label" htmlFor="import-archive">
-          Archive
-        </label>
-        <input
-          id="import-archive"
-          className="ui-input"
-          type="file"
-          accept=".zip,application/zip"
-          disabled={busy}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            void handleFile(file);
-            event.target.value = '';
-          }}
-        />
-        <span className="field__hint">
-          <FileArchive size={11} strokeWidth={1.8} aria-hidden="true" /> Maximum compressed size 15 MB,
-          up to 600 entries, 2 MB per source file. Unsafe paths are ignored.
-        </span>
+    <Dialog open title="Import project" description="Import source files, a project folder, or a ZIP archive."
+      wide onClose={close} footer={<>
+        <button type="button" className="ui-button ui-button--bordered" disabled={importing} onClick={close}>Cancel</button>
+        <button type="button" className="ui-button ui-button--primary" disabled={!picked.length || busy || importing}
+          onClick={() => void apply()}>{importing ? 'Importing…' : 'Import files'}</button>
+      </>}>
+      <div className="import-modes" role="group" aria-label="Import mode">
+        {MODES.map(([key, label]) => <button type="button" key={key} aria-pressed={mode === key}
+          className="ui-button ui-button--bordered" disabled={importing}
+          onClick={() => { if (mode !== key) { reset(); setMode(key); } }}>{label}</button>)}
       </div>
-
-      {busy ? <div className="dialog-note dialog-note--info">Reading archive…</div> : null}
-
-      {error ? <div className="dialog-note dialog-note--error">{error}</div> : null}
-
-      {result ? (
-        <>
-          <div className="dialog-note dialog-note--info">
-            {result.archiveName}: {result.ignoredCount} unrelated file
-            {result.ignoredCount === 1 ? '' : 's'} ignored.
+      <FilePicker mode={mode} disabled={importing} onSelect={(files, nextMode) => void select(files, nextMode)}
+        onError={(message) => { reset(); setError(message); }} />
+      {busy && <div className="dialog-note dialog-note--info" role="status">Reading selection…</div>}
+      {error && <div className="dialog-note dialog-note--error" role="alert">{error}</div>}
+      {result && <>
+        <section className="dialog-section" aria-label="Selected files">
+          <div className="import-summary">
+            <span role="status">{count} supported files · {result.ignoredCount} ignored{mode === 'zip' ? ` · ${result.archiveName}` : ''}</span>
+            <button type="button" className="ui-button ui-button--bordered" disabled={importing} onClick={reset}>Clear selection</button>
           </div>
-
-          <section className="dialog-section">
-            <h3 className="dialog-section__title">Map archive files</h3>
-            {(['html', 'css', 'js'] as SourceFileId[]).map((id) => {
-              const Icon = FILE_ICONS[id];
-              const candidates = result.candidates[id];
-              return (
-                <div className="import-row" key={id}>
-                  <span className="import-row__label">
-                    <Icon size={13} strokeWidth={1.8} aria-hidden="true" />
-                    {SOURCE_FILE_MAP[id].name}
-                  </span>
-                  <select
-                    className="ui-select"
-                    aria-label={`Source for ${SOURCE_FILE_MAP[id].name}`}
-                    value={mapping[id]}
-                    onChange={(event) =>
-                      setMapping((current) => ({ ...current, [id]: event.target.value }))
-                    }
-                  >
-                    <option value="keep">Keep current file</option>
-                    <option value="clear">Replace with empty file</option>
-                    {candidates.map((candidate) => (
-                      <option key={candidate.path} value={candidate.path}>
-                        {candidate.path}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              );
-            })}
-            <p className="field__hint">
-              Local references in the imported HTML are rewritten to style.css and script.js when
-              those files are mapped.
-            </p>
-          </section>
-
-          {result.warnings.length > 0 ? (
-            <section className="dialog-section">
-              <h3 className="dialog-section__title">Warnings</h3>
-              <ul className="import-warnings">
-                {result.warnings.map((warning) => (
-                  <li key={warning}>{warning}</li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
-        </>
-      ) : null}
+          <ul className="import-candidates">
+            {IDS.flatMap((id) => result.candidates[id].map((item) => {
+              const Icon = ICONS[id];
+              return <li key={item.path} data-language={id} className="import-candidate">
+                <Icon size={14} aria-hidden="true" />
+                <span className="import-candidate__path" title={item.path}>{item.path}</span>
+                <span>{formatSize(item.size ?? new TextEncoder().encode(item.content).length)}</span>
+                <span>Ready</span>
+                <button type="button" className="ui-button ui-button--icon" disabled={importing}
+                  aria-label={`Remove ${item.path}`} onClick={() => remove(id, item.path)}><X size={13} /></button>
+              </li>;
+            }))}
+          </ul>
+        </section>
+        <section className="dialog-section">
+          <h3 className="dialog-section__title">Source mapping</h3>
+          {IDS.map((id) => <label key={id} className="import-row">
+            <span className="import-row__label">{SOURCE_FILE_MAP[id].name}</span>
+            <select className="ui-select" value={mapping[id]} disabled={importing}
+              onChange={(event) => setMapping({ ...mapping, [id]: event.target.value })}>
+              <option value="keep">Keep existing source</option>
+              <option value="clear">Clear existing source (destructive)</option>
+              {result.candidates[id].map((item) => <option key={item.path} value={item.path}>{item.path}</option>)}
+            </select>
+          </label>)}
+          <p className="field__hint" role="status">
+            {changed.some((id) => sources[id].length > 0)
+              ? `Replaces existing content in ${changed.filter((id) => sources[id].length > 0).map((id) => SOURCE_FILE_MAP[id].name).join(', ')}. `
+              : ''}Files set to keep remain unchanged.
+          </p>
+        </section>
+        {result.warnings.length > 0 && <section className="dialog-section">
+          <h3 className="dialog-section__title">Warnings</h3>
+          <ul className="import-warnings">{result.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+        </section>}
+      </>}
     </Dialog>
   );
 }

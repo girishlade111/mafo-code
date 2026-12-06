@@ -72,9 +72,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   },
 
   setSource: (file, value) => {
-    set((state) => ({
+    set((state) => state.sources[file] === value ? state : {
       sources: { ...state.sources, [file]: value },
-    }));
+    });
   },
 
   saveNow: async (options) => {

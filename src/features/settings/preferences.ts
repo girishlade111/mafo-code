@@ -38,6 +38,7 @@ export interface Preferences {
   splitRatio: number;
   panelHeight: number;
   panelOpen: boolean;
+  previewOpen: boolean;
   panelTab: PanelTab;
   consoleAutoScroll: boolean;
   consolePreserveLogs: boolean;
@@ -64,6 +65,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   splitRatio: 0.5,
   panelHeight: 190,
   panelOpen: true,
+  previewOpen: true,
   panelTab: 'console',
   consoleAutoScroll: true,
   consolePreserveLogs: false,
@@ -103,7 +105,8 @@ export function sanitizePreferences(input: unknown): Preferences {
   const fontFamily = EDITOR_FONT_OPTIONS.some((option) => option.value === raw.fontFamily)
     ? (raw.fontFamily as EditorFontFamily)
     : 'jetbrains';
-  const mobileView = raw.mobileView === 'preview' ? 'preview' : 'editor';
+  const previewOpen = asBoolean(raw.previewOpen, DEFAULT_PREFERENCES.previewOpen);
+  const mobileView = previewOpen && raw.mobileView === 'preview' ? 'preview' : 'editor';
 
   return {
     theme,
@@ -119,7 +122,7 @@ export function sanitizePreferences(input: unknown): Preferences {
     minimap: asBoolean(raw.minimap, DEFAULT_PREFERENCES.minimap),
     autoCloseBrackets: asBoolean(raw.autoCloseBrackets, DEFAULT_PREFERENCES.autoCloseBrackets),
     autoIndent: asBoolean(raw.autoIndent, DEFAULT_PREFERENCES.autoIndent),
-    autoPreview: asBoolean(raw.autoPreview, DEFAULT_PREFERENCES.autoPreview),
+    autoPreview: true,
     previewDebounce:
       debounce !== null ? clamp(Math.round(debounce), 150, 1500) : DEFAULT_PREFERENCES.previewDebounce,
     previewPresetId: preset ? preset.id : 'custom',
@@ -131,6 +134,7 @@ export function sanitizePreferences(input: unknown): Preferences {
     panelHeight:
       panelHeight !== null ? clamp(Math.round(panelHeight), 120, 520) : DEFAULT_PREFERENCES.panelHeight,
     panelOpen: asBoolean(raw.panelOpen, DEFAULT_PREFERENCES.panelOpen),
+    previewOpen,
     panelTab,
     consoleAutoScroll: asBoolean(raw.consoleAutoScroll, DEFAULT_PREFERENCES.consoleAutoScroll),
     consolePreserveLogs: asBoolean(

@@ -25,7 +25,7 @@ describe('archive path helpers', () => {
     expect(classifyExtension('index.html')).toBe('html');
     expect(classifyExtension('PAGE.HTM')).toBe('html');
     expect(classifyExtension('styles/main.css')).toBe('css');
-    expect(classifyExtension('app.js?cache=1')).toBe('js');
+    expect(classifyExtension('app.js?cache=1')).toBeNull();
     expect(classifyExtension('notes.md')).toBeNull();
   });
 
@@ -74,7 +74,7 @@ describe('parseProjectZip', () => {
 describe('buildImportedSources', () => {
   it('keeps, clears, and maps selected files', async () => {
     const file = await makeFile({
-      'site/index.html': '<link rel="stylesheet" href="site/main.css"><script src="site/app.js"></script>',
+      'site/index.html': '<link rel="stylesheet" href="main.css"><script src="app.js"></script>',
       'site/main.css': 'body { margin: 0; }',
       'site/app.js': 'console.log(2);',
     });

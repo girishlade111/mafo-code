@@ -3,15 +3,16 @@ import {
   Check,
   ChevronDown,
   Code2,
-  Download,
+  ArrowUpFromLine,
   Keyboard,
   Moon,
   PanelBottom,
+  PanelRight,
   RotateCcw,
   Save,
   Settings,
   Sun,
-  Upload,
+  ArrowDownToLine,
 } from 'lucide-react';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
@@ -34,28 +35,46 @@ export function Topbar({
 }: TopbarProps) {
   const theme = useSettingsStore((state) => state.theme);
   const panelOpen = useSettingsStore((state) => state.panelOpen);
+  const previewOpen = useSettingsStore((state) => state.previewOpen);
+  const previewLabel = previewOpen ? 'Hide Live Preview' : 'Show Live Preview';
+  const panelLabel = panelOpen ? 'Hide Developer Panel' : 'Show Developer Panel';
   const mobileView = useSettingsStore((state) => state.mobileView);
   const update = useSettingsStore((state) => state.update);
-  const sources = useWorkspaceStore((state) => state.sources);
   const saveNow = useWorkspaceStore((state) => state.saveNow);
   const requestRestart = useRuntimeStore((state) => state.requestRestart);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const projectButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
     const onPointerDown = (event: MouseEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
     };
+    const items = () => Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    items()[0]?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMenuOpen(false);
+        projectButton.current?.focus();
+        return;
+      }
+      if (!menuRef.current?.contains(document.activeElement) || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      const options = items();
+      if (!options.length) return;
+      event.preventDefault();
+      const index = options.indexOf(document.activeElement as HTMLButtonElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 :
+        (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+      options[next]?.focus();
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [menuOpen]);
@@ -69,9 +88,10 @@ export function Topbar({
     if (exporting) return;
     setExporting(true);
     setMenuOpen(false);
+    projectButton.current?.focus();
     try {
-      const filename = await exportProjectZip(sources);
-      notify('success', `Exported ${filename}.`);
+      const filename = await exportProjectZip(useWorkspaceStore.getState().sources);
+      notify('success', `Download started: ${filename}.`);
     } catch {
       notify('error', 'The ZIP export failed. Try again.');
     } finally {
@@ -107,7 +127,7 @@ export function Topbar({
             role="tab"
             aria-selected={mobileView === 'preview'}
             className="mobile-switch__button"
-            onClick={() => update({ mobileView: 'preview' })}
+            onClick={() => update({ previewOpen: true, mobileView: 'preview' })}
           >
             Preview
           </button>
@@ -136,12 +156,23 @@ export function Topbar({
         <button
           type="button"
           className={`ui-button ui-button--icon${panelOpen ? ' is-active' : ''}`}
-          aria-label={panelOpen ? 'Hide developer panel' : 'Show developer panel'}
+          aria-label={panelLabel}
           aria-pressed={panelOpen}
-          data-tooltip="Developer panel (Ctrl+`)"
+          data-tooltip={panelLabel}
           onClick={() => update({ panelOpen: !panelOpen })}
         >
           <PanelBottom size={14} strokeWidth={1.8} />
+        </button>
+
+        <button
+          type="button"
+          className={`ui-button ui-button--icon${previewOpen ? ' is-active' : ''}`}
+          aria-label={previewLabel}
+          aria-pressed={previewOpen}
+          data-tooltip={previewLabel}
+          onClick={() => update({ previewOpen: !previewOpen, mobileView: previewOpen ? 'editor' : 'preview' })}
+        >
+          <PanelRight size={14} strokeWidth={1.8} />
         </button>
 
         <button
@@ -170,8 +201,12 @@ export function Topbar({
           <button
             type="button"
             className="ui-button ui-button--small"
+            ref={projectButton}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowDown' && !menuOpen) { event.preventDefault(); setMenuOpen(true); }
+            }}
             onClick={() => setMenuOpen((value) => !value)}
           >
             Project
@@ -185,11 +220,12 @@ export function Topbar({
                 className="menu__item"
                 onClick={() => {
                   setMenuOpen(false);
+                  projectButton.current?.focus();
                   onOpenImport();
                 }}
               >
-                <Upload size={13} strokeWidth={1.8} />
-                Import ZIP
+                <ArrowDownToLine size={13} strokeWidth={1.8} />
+                Import project…
               </button>
               <button
                 type="button"
@@ -198,7 +234,7 @@ export function Topbar({
                 disabled={exporting}
                 onClick={() => void exportZip()}
               >
-                <Download size={13} strokeWidth={1.8} />
+                <ArrowUpFromLine size={13} strokeWidth={1.8} />
                 Export ZIP
               </button>
               <div className="menu__separator" role="separator" />

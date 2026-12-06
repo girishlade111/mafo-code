@@ -1,83 +1,49 @@
 import JSZip from 'jszip';
 import type { ImportCandidate, ImportResult, SourceFileId } from '@/types';
+import { ZIP_LIMITS, ZipImportError, classifyExtension, isIgnoredArchivePath, isUnsafeArchivePath, decodeSource, looksBinary, finalizeImport } from './source-import';
 
-export const ZIP_LIMITS = {
-  maxCompressedBytes: 15 * 1024 * 1024,
-  maxEntries: 600,
-  maxDecompressedBytes: 25 * 1024 * 1024,
-  maxSourceFileBytes: 2 * 1024 * 1024,
-} as const;
+export { ZIP_LIMITS, ZipImportError, classifyExtension, isIgnoredArchivePath, isUnsafeArchivePath, normalizeHtmlReferences, buildImportedSources } from './source-import';
 
-const IGNORED_BASENAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
-
-export class ZipImportError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ZipImportError';
-  }
-}
-
-export function classifyExtension(path: string): SourceFileId | null {
-  const clean = path.split(/[?#]/, 1)[0] ?? '';
-  const lower = clean.toLowerCase();
-  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
-  if (lower.endsWith('.css')) return 'css';
-  if (lower.endsWith('.js')) return 'js';
-  return null;
-}
-
-export function isIgnoredArchivePath(path: string): boolean {
-  const normalized = path.replace(/\\/g, '/');
-  if (normalized.endsWith('/')) return true;
-  const segments = normalized.split('/');
-  if (segments.some((segment) => segment === '__MACOSX')) return true;
-  const base = (segments[segments.length - 1] ?? '').toLowerCase();
-  if (IGNORED_BASENAMES.has(base)) return true;
-  if (base.startsWith('._')) return true;
-  return false;
-}
-
-export function isUnsafeArchivePath(path: string): boolean {
-  const normalized = path.replace(/\\/g, '/');
-  if (normalized.startsWith('/')) return true;
-  return normalized.split('/').some((segment) => segment === '..');
-}
-
-const HTML_PRIORITY = ['index.html', 'index.htm'];
-const CSS_PRIORITY = ['style.css', 'styles.css', 'main.css'];
-const JS_PRIORITY = ['script.js', 'main.js', 'app.js'];
-
-function sortCandidates(id: SourceFileId, candidates: ImportCandidate[]): ImportCandidate[] {
-  const priority = id === 'html' ? HTML_PRIORITY : id === 'css' ? CSS_PRIORITY : JS_PRIORITY;
-  return [...candidates].sort((a, b) => {
-    const aBase = a.name.toLowerCase();
-    const bBase = b.name.toLowerCase();
-    const aPriority = priority.indexOf(aBase);
-    const bPriority = priority.indexOf(bBase);
-    if (aPriority !== -1 || bPriority !== -1) {
-      if (aPriority === -1) return 1;
-      if (bPriority === -1) return -1;
-      if (aPriority !== bPriority) return aPriority - bPriority;
-    }
-    return a.path.localeCompare(b.path);
+function readBounded(entry: JSZip.JSZipObject, limit: number, signal?: AbortSignal): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    // JSZip 3.10.1 implements internalStream but omits it from JSZipObject's declarations.
+    const stream = (entry as JSZip.JSZipObject & {
+      internalStream(type: 'uint8array'): JSZip.JSZipStreamHelper<Uint8Array>;
+    }).internalStream('uint8array');
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    const abort = () => {
+      stream.pause();
+      chunks.length = 0;
+      reject(new ZipImportError('Import canceled.'));
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    stream.on('data', (chunk) => {
+      length += chunk.length;
+      if (length > limit) {
+        stream.pause();
+        chunks.length = 0;
+        signal?.removeEventListener('abort', abort);
+        reject(new ZipImportError(`${entry.name} exceeds the archive extraction or 2 MB source limit.`));
+        return;
+      }
+      chunks.push(chunk);
+    }).on('error', (error) => {
+      signal?.removeEventListener('abort', abort);
+      reject(error);
+    }).on('end', () => {
+      signal?.removeEventListener('abort', abort);
+      const bytes = new Uint8Array(length);
+      let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+      resolve(bytes);
+    });
+    if (signal?.aborted) abort();
+    else stream.resume();
   });
 }
 
-function decodeSource(bytes: Uint8Array): string {
-  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-  return text.replace(/^\uFEFF/, '');
-}
-
-function looksBinary(text: string): boolean {
-  if (text.includes('\u0000')) return true;
-  let replacement = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    if (text.charCodeAt(index) === 0xfffd) replacement += 1;
-  }
-  return text.length > 0 && replacement / text.length > 0.02;
-}
-
-export async function parseProjectZip(file: File): Promise<ImportResult> {
+export async function parseProjectZip(file: File, signal?: AbortSignal): Promise<ImportResult> {
   if (file.size > ZIP_LIMITS.maxCompressedBytes) {
     throw new ZipImportError(
       `Archive is too large. The maximum compressed size is ${Math.round(
@@ -93,7 +59,7 @@ export async function parseProjectZip(file: File): Promise<ImportResult> {
     throw new ZipImportError('The file is not a valid ZIP archive.');
   }
 
-  const entries = Object.values(zip.files).filter((entry) => !entry.dir);
+  const entries = Object.values(zip.files);
   if (entries.length > ZIP_LIMITS.maxEntries) {
     throw new ZipImportError(
       `Archive contains ${entries.length} entries. The maximum is ${ZIP_LIMITS.maxEntries}.`,
@@ -108,8 +74,10 @@ export async function parseProjectZip(file: File): Promise<ImportResult> {
   let binaryCount = 0;
 
   for (const entry of entries) {
-    const path = entry.name;
-    if (isUnsafeArchivePath(path)) {
+    signal?.throwIfAborted();
+    if (entry.dir) continue;
+    const path = entry.name.replace(/\\/g, '/');
+    if (isUnsafeArchivePath(entry.unsafeOriginalName ?? path)) {
       unsafeCount += 1;
       continue;
     }
@@ -124,7 +92,7 @@ export async function parseProjectZip(file: File): Promise<ImportResult> {
     }
 
     try {
-      const bytes = await entry.async('uint8array');
+      const bytes = await readBounded(entry, Math.min(ZIP_LIMITS.maxSourceFileBytes, ZIP_LIMITS.maxDecompressedBytes - totalBytes), signal);
       totalBytes += bytes.byteLength;
       if (totalBytes > ZIP_LIMITS.maxDecompressedBytes) {
         throw new ZipImportError(
@@ -149,10 +117,13 @@ export async function parseProjectZip(file: File): Promise<ImportResult> {
         path,
         name: segments[segments.length - 1] ?? path,
         content,
+        size: bytes.byteLength,
+        origin: 'zip',
       });
     } catch (error) {
       if (error instanceof ZipImportError) throw error;
-      warnings.push(`${path} could not be read and was skipped.`);
+      signal?.throwIfAborted();
+      throw new ZipImportError(`${path} could not be read as UTF-8 source.`);
     }
   }
 
@@ -163,107 +134,5 @@ export async function parseProjectZip(file: File): Promise<ImportResult> {
     warnings.push(`${binaryCount} file${binaryCount === 1 ? '' : 's'} with a source extension contained binary data and ${binaryCount === 1 ? 'was' : 'were'} ignored.`);
   }
 
-  candidates.html = sortCandidates('html', candidates.html);
-  candidates.css = sortCandidates('css', candidates.css);
-  candidates.js = sortCandidates('js', candidates.js);
-
-  const suggested: Record<SourceFileId, string | null> = {
-    html: candidates.html[0]?.path ?? null,
-    css: candidates.css[0]?.path ?? null,
-    js: candidates.js[0]?.path ?? null,
-  };
-
-  for (const id of ['html', 'css', 'js'] as SourceFileId[]) {
-    if (candidates[id].length === 0) {
-      warnings.push(
-        `No ${id === 'html' ? 'HTML' : id === 'css' ? 'CSS' : 'JavaScript'} source file was found in the archive.`,
-      );
-    } else if (candidates[id].length > 1) {
-      warnings.push(
-        `Multiple ${id === 'html' ? 'HTML' : id === 'css' ? 'CSS' : 'JavaScript'} files were found. Choose one in the mapping dialog.`,
-      );
-    }
-  }
-
-  if (candidates.html.length === 0 && candidates.css.length === 0 && candidates.js.length === 0) {
-    throw new ZipImportError('No supported HTML, CSS, or JavaScript files were found in the archive.');
-  }
-
-  return {
-    candidates,
-    suggested,
-    warnings,
-    ignoredCount,
-    archiveName: file.name,
-  };
-}
-
-function stripExternal(value: string): string {
-  return /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value) ? value : '';
-}
-
-function matchesLocalReference(value: string, originalPath: string): boolean {
-  if (stripExternal(value)) return false;
-  const clean = value.trim().replace(/^\.\//, '').replace(/^\//, '').split(/[?#]/, 1)[0] ?? '';
-  const original = originalPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\//, '');
-  const originalBase = original.split('/').pop() ?? original;
-  const valueBase = clean.split('/').pop() ?? clean;
-  return clean.toLowerCase() === original.toLowerCase() || valueBase.toLowerCase() === originalBase.toLowerCase();
-}
-
-export function normalizeHtmlReferences(
-  html: string,
-  cssPath: string | null,
-  jsPath: string | null,
-): string {
-  let result = html;
-  if (cssPath) {
-    result = result.replace(
-      /(<link\b[^>]*\bhref\s*=\s*)(["'])([^"']*)\2/gi,
-      (match, prefix: string, quote: string, value: string) =>
-        matchesLocalReference(value, cssPath) ? `${prefix}${quote}style.css${quote}` : match,
-    );
-  }
-  if (jsPath) {
-    result = result.replace(
-      /(<script\b[^>]*\bsrc\s*=\s*)(["'])([^"']*)\2/gi,
-      (match, prefix: string, quote: string, value: string) =>
-        matchesLocalReference(value, jsPath) ? `${prefix}${quote}script.js${quote}` : match,
-    );
-  }
-  return result;
-}
-
-export function buildImportedSources(
-  result: ImportResult,
-  mapping: Record<SourceFileId, string | 'keep' | 'clear'>,
-): Partial<Record<SourceFileId, string>> {
-  const output: Partial<Record<SourceFileId, string>> = {};
-  for (const id of ['html', 'css', 'js'] as SourceFileId[]) {
-    const choice = mapping[id];
-    if (choice === 'keep') continue;
-    if (choice === 'clear') {
-      output[id] = '';
-      continue;
-    }
-    const candidate = result.candidates[id].find((item) => item.path === choice);
-    if (!candidate) continue;
-    output[id] = candidate.content;
-  }
-
-  if (output.html !== undefined) {
-    const cssChoice = mapping.css;
-    const jsChoice = mapping.js;
-    const cssPath =
-      cssChoice === 'keep' || cssChoice === 'clear'
-        ? null
-        : result.candidates.css.find((item) => item.path === cssChoice)?.path ?? null;
-    const jsPath =
-      jsChoice === 'keep' || jsChoice === 'clear'
-        ? null
-        : result.candidates.js.find((item) => item.path === jsChoice)?.path ?? null;
-    output.html = normalizeHtmlReferences(output.html, cssPath, jsPath);
-  }
-
-  return output;
+  return finalizeImport(candidates, warnings, ignoredCount, file.name);
 }

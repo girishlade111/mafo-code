@@ -35,7 +35,6 @@ function runtimeProblem(
 
 export function usePreviewEngine(): PreviewEngine {
   const sources = useWorkspaceStore((state) => state.sources);
-  const autoPreview = useSettingsStore((state) => state.autoPreview);
   const previewDebounce = useSettingsStore((state) => state.previewDebounce);
   const keepLogs = useSettingsStore((state) => state.consolePreserveLogs);
   const restartNonce = useRuntimeStore((state) => state.restartNonce);
@@ -47,17 +46,16 @@ export function usePreviewEngine(): PreviewEngine {
   const lastSourcesRef = useRef<SourceFiles | null>(null);
   const scrollRef = useRef({ x: 0, y: 0 });
   const readyRef = useRef(false);
-  const autoPreviewRef = useRef(autoPreview);
   const keepLogsRef = useRef(keepLogs);
-  const pendingCssRef = useRef<string | null>(null);
+  const cssTimeoutRef = useRef<number | null>(null);
 
-  autoPreviewRef.current = autoPreview;
   keepLogsRef.current = keepLogs;
 
   const loadDocument = useCallback((next: SourceFiles) => {
     const iframe = iframeRef.current;
     if (!iframe) return;
-    pendingCssRef.current = null;
+    if (cssTimeoutRef.current !== null) window.clearTimeout(cssTimeoutRef.current);
+    cssTimeoutRef.current = null;
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -79,6 +77,7 @@ export function usePreviewEngine(): PreviewEngine {
       useRuntimeStore.getState().setLastError(null);
       useRuntimeStore.getState().setStatus('updating');
       iframe.srcdoc = document;
+      lastSourcesRef.current = next;
     } catch (error) {
       useRuntimeStore.getState().setStatus('error');
       useRuntimeStore
@@ -96,10 +95,7 @@ export function usePreviewEngine(): PreviewEngine {
     if (!iframe || !instanceId) return false;
     const target = iframe.contentWindow;
     if (!target) return false;
-    if (!readyRef.current) {
-      pendingCssRef.current = css;
-      return false;
-    }
+    if (!readyRef.current || cssTimeoutRef.current !== null) return false;
     target.postMessage(
       {
         __ccHost: 1,
@@ -110,8 +106,12 @@ export function usePreviewEngine(): PreviewEngine {
       '*',
     );
     useRuntimeStore.getState().setStatus('updating');
+    cssTimeoutRef.current = window.setTimeout(() => {
+      cssTimeoutRef.current = null;
+      loadDocument(useWorkspaceStore.getState().sources);
+    }, 750);
     return true;
-  }, []);
+  }, [loadDocument]);
 
   const reload = useCallback(() => {
     loadDocument(useWorkspaceStore.getState().sources);
@@ -200,16 +200,14 @@ export function usePreviewEngine(): PreviewEngine {
         }
         case 'preview-ready': {
           readyRef.current = true;
-          runtime.setStatus('live');
-          if (pendingCssRef.current !== null) {
-            const css = pendingCssRef.current;
-            pendingCssRef.current = null;
-            applyCss(css);
-          }
+          if (!runtime.lastError) runtime.setStatus('live');
           break;
         }
         case 'css-applied':
-          runtime.setStatus('live');
+          if (cssTimeoutRef.current === null) break;
+          window.clearTimeout(cssTimeoutRef.current);
+          cssTimeoutRef.current = null;
+          runtime.setStatus(runtime.lastError ? 'error' : 'live');
           break;
         case 'scroll-position':
           scrollRef.current = { x: message.payload.x, y: message.payload.y };
@@ -221,11 +219,10 @@ export function usePreviewEngine(): PreviewEngine {
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [applyCss]);
+  }, []);
 
   useEffect(() => {
     const previous = lastSourcesRef.current;
-    lastSourcesRef.current = sources;
 
     if (!previous) {
       loadDocument(sources);
@@ -235,15 +232,13 @@ export function usePreviewEngine(): PreviewEngine {
     const change = resolvePreviewChange(previous, sources);
     if (change === 'none') return undefined;
 
-    if (!autoPreview) {
-      useRuntimeStore.getState().setStatus('paused');
-      return undefined;
-    }
-
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
-      if (change === 'css' && applyCss(sources.css)) return;
+      if (change === 'css' && applyCss(sources.css)) {
+        lastSourcesRef.current = sources;
+        return;
+      }
       loadDocument(sources);
     }, previewDebounce);
 
@@ -253,18 +248,7 @@ export function usePreviewEngine(): PreviewEngine {
         timerRef.current = null;
       }
     };
-  }, [sources, autoPreview, previewDebounce, loadDocument, applyCss]);
-
-  const wasPausedRef = useRef(!autoPreview);
-  useEffect(() => {
-    if (autoPreview && wasPausedRef.current) {
-      loadDocument(useWorkspaceStore.getState().sources);
-    }
-    if (!autoPreview) {
-      useRuntimeStore.getState().setStatus('paused');
-    }
-    wasPausedRef.current = !autoPreview;
-  }, [autoPreview, loadDocument]);
+  }, [sources, previewDebounce, loadDocument, applyCss]);
 
   const lastRestartRef = useRef(restartNonce);
   useEffect(() => {
@@ -276,6 +260,8 @@ export function usePreviewEngine(): PreviewEngine {
   useEffect(
     () => () => {
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      if (cssTimeoutRef.current !== null) window.clearTimeout(cssTimeoutRef.current);
+      cssTimeoutRef.current = null;
     },
     [],
   );
