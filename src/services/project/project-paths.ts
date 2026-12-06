@@ -1,6 +1,6 @@
-import type { ProjectLanguage } from '@/types';
+import type { AssetCategory, ProjectLanguage } from '@/types';
 
-export const SUPPORTED_EXTENSIONS = [
+export const SUPPORTED_SOURCE_EXTENSIONS = [
   '.html',
   '.htm',
   '.css',
@@ -9,6 +9,32 @@ export const SUPPORTED_EXTENSIONS = [
   '.json',
   '.md',
   '.markdown',
+] as const;
+
+export const SUPPORTED_ASSET_EXTENSIONS = [
+  '.svg',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.avif',
+  '.gif',
+  '.ico',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+  '.mp4',
+  '.webm',
+  '.mp3',
+  '.wav',
+  '.ogg',
+  '.m4a',
+] as const;
+
+export const SUPPORTED_EXTENSIONS = [
+  ...SUPPORTED_SOURCE_EXTENSIONS,
+  ...SUPPORTED_ASSET_EXTENSIONS,
 ] as const;
 
 const LANGUAGE_BY_EXTENSION: Record<string, ProjectLanguage> = {
@@ -20,6 +46,30 @@ const LANGUAGE_BY_EXTENSION: Record<string, ProjectLanguage> = {
   '.json': 'json',
   '.md': 'markdown',
   '.markdown': 'markdown',
+};
+
+const ASSET_SPEC_BY_EXTENSION: Record<
+  string,
+  { category: AssetCategory; mimeType: string }
+> = {
+  '.svg': { category: 'svg', mimeType: 'image/svg+xml' },
+  '.png': { category: 'image', mimeType: 'image/png' },
+  '.jpg': { category: 'image', mimeType: 'image/jpeg' },
+  '.jpeg': { category: 'image', mimeType: 'image/jpeg' },
+  '.webp': { category: 'image', mimeType: 'image/webp' },
+  '.avif': { category: 'image', mimeType: 'image/avif' },
+  '.gif': { category: 'image', mimeType: 'image/gif' },
+  '.ico': { category: 'image', mimeType: 'image/x-icon' },
+  '.woff': { category: 'font', mimeType: 'font/woff' },
+  '.woff2': { category: 'font', mimeType: 'font/woff2' },
+  '.ttf': { category: 'font', mimeType: 'font/ttf' },
+  '.otf': { category: 'font', mimeType: 'font/otf' },
+  '.mp4': { category: 'video', mimeType: 'video/mp4' },
+  '.webm': { category: 'video', mimeType: 'video/webm' },
+  '.mp3': { category: 'audio', mimeType: 'audio/mpeg' },
+  '.wav': { category: 'audio', mimeType: 'audio/wav' },
+  '.ogg': { category: 'audio', mimeType: 'audio/ogg' },
+  '.m4a': { category: 'audio', mimeType: 'audio/mp4' },
 };
 
 export class ProjectPathError extends Error {
@@ -84,8 +134,22 @@ export function classifyProjectLanguage(path: string): ProjectLanguage | null {
   return LANGUAGE_BY_EXTENSION[projectExtension(path)] ?? null;
 }
 
+export function classifyProjectAsset(
+  path: string,
+): { category: AssetCategory; mimeType: string } | null {
+  return ASSET_SPEC_BY_EXTENSION[projectExtension(path)] ?? null;
+}
+
 export function isSupportedProjectPath(path: string): boolean {
   return classifyProjectLanguage(path) !== null;
+}
+
+export function isSupportedAssetPath(path: string): boolean {
+  return classifyProjectAsset(path) !== null;
+}
+
+export function isSupportedEntryPath(path: string): boolean {
+  return isSupportedProjectPath(path) || isSupportedAssetPath(path);
 }
 
 export function projectBasename(path: string): string {
@@ -131,31 +195,129 @@ export function suggestUniqueProjectPath(
   throw new ProjectPathError('Could not find an available file name.');
 }
 
+export type ClassifiedReference =
+  | { kind: 'empty' }
+  | { kind: 'fragment'; hash: string }
+  | { kind: 'external'; url: string }
+  | { kind: 'data'; url: string }
+  | { kind: 'blob'; url: string }
+  | { kind: 'unsafe'; url: string }
+  | {
+      kind: 'local';
+      path: string;
+      query: string;
+      hash: string;
+      isDirectory: boolean;
+      isRoot: boolean;
+    }
+  | { kind: 'escaping'; raw: string };
+
+function decodePathSegments(rawPath: string): string {
+  return rawPath
+    .split('/')
+    .map((segment) => {
+      if (!segment) return '';
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    })
+    .join('/');
+}
+
 /**
- * Resolve a reference from an HTML file to a project-relative path.
- * Returns null for external, empty, or escaping references.
+ * Split a URL reference into query/hash and classify it safely without touching host routes.
  */
-export function resolveProjectReference(reference: string, fromPath: string): string | null {
+export function classifyReference(reference: string, fromPath: string): ClassifiedReference {
   const trimmed = reference.trim();
-  if (!trimmed) return null;
-  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(trimmed)) return null;
-  const withoutQuery = trimmed.split(/[?#]/, 1)[0] ?? '';
-  if (!withoutQuery) return null;
-  let decoded: string;
-  try {
-    decoded = decodeURI(withoutQuery);
-  } catch {
-    decoded = withoutQuery;
+  if (!trimmed) return { kind: 'empty' };
+  if (trimmed.startsWith('#')) return { kind: 'fragment', hash: trimmed };
+  if (/^data:/i.test(trimmed)) return { kind: 'data', url: trimmed };
+  if (/^blob:/i.test(trimmed)) return { kind: 'blob', url: trimmed };
+  if (/^(?:javascript|vbscript):/i.test(trimmed)) return { kind: 'unsafe', url: trimmed };
+  if (/^(?:https?:|mailto:|tel:|sms:|about:|\/\/)/i.test(trimmed)) {
+    return { kind: 'external', url: trimmed };
   }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return { kind: 'unsafe', url: trimmed };
+  }
+
+  const hashIndex = trimmed.indexOf('#');
+  const hash = hashIndex >= 0 ? trimmed.slice(hashIndex) : '';
+  const withoutHash = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
+  const queryIndex = withoutHash.indexOf('?');
+  const query = queryIndex >= 0 ? withoutHash.slice(queryIndex) : '';
+  const rawPathname = (queryIndex >= 0 ? withoutHash.slice(0, queryIndex) : withoutHash).replace(/\\/g, '/');
+
+  if (!rawPathname) {
+    // Query-only or empty-before-hash resolves to the current page.
+    return {
+      kind: 'local',
+      path: fromPath,
+      query,
+      hash,
+      isDirectory: false,
+      isRoot: false,
+    };
+  }
+
+  const isRoot = rawPathname === '/';
+  const isDirectory = rawPathname.endsWith('/');
+  const decoded = decodePathSegments(rawPathname);
   const stack = decoded.startsWith('/') ? [] : projectDirname(fromPath).split('/').filter(Boolean);
+
   for (const segment of decoded.split('/')) {
     if (!segment || segment === '.') continue;
     if (segment === '..') {
-      if (stack.length === 0) return null;
+      if (stack.length === 0) return { kind: 'escaping', raw: trimmed };
       stack.pop();
     } else {
+      if (hasControlCharacter(segment) || INVALID_CHARACTERS.test(segment)) {
+        return { kind: 'unsafe', url: trimmed };
+      }
       stack.push(segment);
     }
   }
-  return stack.length > 0 ? stack.join('/') : null;
+
+  const resolvedPath = stack.join('/');
+  return {
+    kind: 'local',
+    path: resolvedPath,
+    query,
+    hash,
+    isDirectory: isDirectory || resolvedPath === '',
+    isRoot,
+  };
+}
+
+/**
+ * Resolve a reference from a file to a project-relative path.
+ * Returns null for external, empty, root-only, or escaping references.
+ */
+export function resolveProjectReference(reference: string, fromPath: string): string | null {
+  const classified = classifyReference(reference, fromPath);
+  if (classified.kind !== 'local') return null;
+  return classified.path.length > 0 ? classified.path : null;
+}
+
+export interface ParsedLocalReference {
+  path: string;
+  query: string;
+  hash: string;
+  isDirectory: boolean;
+}
+
+export function resolveLocalReferenceParts(
+  reference: string,
+  fromPath: string,
+): ParsedLocalReference | null {
+  const classified = classifyReference(reference, fromPath);
+  if (classified.kind !== 'local') return null;
+  return {
+    path: classified.path,
+    query: classified.query,
+    hash: classified.hash,
+    isDirectory: classified.isDirectory,
+  };
 }

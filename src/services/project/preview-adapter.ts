@@ -1,16 +1,29 @@
-import type { ProjectFile, ProjectWorkspace, SourceFiles } from '@/types';
+import type { ProjectAssetMeta, ProjectFile, ProjectWorkspace, SourceFiles } from '@/types';
 import { resolveProjectReference } from './project-paths';
 import { isLegacyThreeFileWorkspace, LEGACY_FILE_IDS, orderedProjectFiles } from './virtual-filesystem';
+import { resolveCssStylesheet } from '@/services/runtime/css-resolver';
+import { resolveEsModuleGraph } from '@/services/runtime/js-resolver';
 
 export interface PreviewBundle {
   sources: SourceFiles;
   entryFileId: string | null;
   activeWebsitePageId: string | null;
+  activeWebsitePagePath: string | null;
   scriptFileId: string | null;
   styleFileIds: string[];
   scriptFileIds: string[];
+  /** Individual stylesheet dependencies so single-stylesheet CSS hot updates stay scoped. */
+  stylesheets: Array<{
+    entryFileId: string;
+    path: string;
+    dependencyFileIds: string[];
+    css: string;
+    hasAssetTokens: boolean;
+  }>;
   missingReferences: string[];
   unsupportedNotices: string[];
+  /** Signature of JSON files & assets to refresh data-dependent previews cleanly. */
+  dataSignature: string;
 }
 
 const CANONICAL_STYLE = 'style.css';
@@ -100,17 +113,17 @@ function rewriteEntryHtml(
 }
 
 /**
- * Derive single-page preview inputs from the multi-file workspace.
- *
- * Explicit local stylesheet and script links in the active entry HTML page are
- * resolved via the virtual filesystem. Migrated legacy three-file workspaces
- * retain their implicit style.css/script.js fallback when tags are omitted.
- * Unreferenced CSS/JS files in non-legacy multi-file projects are not blindly
- * injected into the preview document.
+ * Derive project-aware preview bundle for the active website page.
+ * Resolves only the active page's explicit CSS/JS dependencies (including @imports and ES modules)
+ * while retaining narrow implicit injection only for legacy 3-file starter workspaces.
  */
-export function derivePreviewBundle(workspace: ProjectWorkspace): PreviewBundle {
+export function derivePreviewBundle(
+  workspace: ProjectWorkspace,
+  assets: Record<string, ProjectAssetMeta> = {},
+): PreviewBundle {
   const files = orderedProjectFiles(workspace);
   const byPath = indexFiles(workspace);
+  const assetPaths = new Set(Object.values(assets).map((asset) => asset.path));
 
   const preferredId = workspace.activeWebsitePageId ?? workspace.entryFileId;
   const preferredFile = preferredId ? workspace.files[preferredId] : undefined;
@@ -122,62 +135,100 @@ export function derivePreviewBundle(workspace: ProjectWorkspace): PreviewBundle 
         ? entryFallback
         : files.find((file) => file.language === 'html') ?? null;
 
+  const dataSignature = [
+    ...files
+      .filter((file) => file.language === 'json')
+      .map((file) => `${file.id}:${file.revision}`),
+    ...Object.values(assets)
+      .sort((a, b) => a.path.localeCompare(b.path))
+      .map((asset) => `${asset.id}:${asset.path}:${asset.revision}`),
+  ].join('|');
+
   if (!entry) {
     return {
       sources: { html: '', css: '', js: '' },
       entryFileId: null,
       activeWebsitePageId: null,
+      activeWebsitePagePath: null,
       scriptFileId: null,
       styleFileIds: [],
       scriptFileIds: [],
+      stylesheets: [],
       missingReferences: [],
       unsupportedNotices: files.length > 0 ? ['No HTML entry page in workspace.'] : [],
+      dataSignature,
     };
   }
 
   const rewritten = rewriteEntryHtml(entry.content, entry.path, byPath);
   const legacy = isLegacyThreeFileWorkspace(workspace);
 
-  const styleFiles =
+  const rootStyleFiles =
     rewritten.styleFiles.length > 0
       ? rewritten.styleFiles
       : legacy && workspace.files[LEGACY_FILE_IDS.css]
         ? [workspace.files[LEGACY_FILE_IDS.css]]
         : [];
 
-  const scriptFiles =
+  const rootScriptFiles =
     rewritten.scriptFiles.length > 0
       ? rewritten.scriptFiles
       : legacy && workspace.files[LEGACY_FILE_IDS.js]
         ? [workspace.files[LEGACY_FILE_IDS.js]]
         : [];
 
-  const unsupportedNotices: string[] = [];
-  const htmlCount = files.filter((file) => file.language === 'html').length;
-  if (htmlCount > 1) {
-    unsupportedNotices.push(
-      `Previewing ${entry.path} (multi-page navigation runs in a later phase).`,
-    );
+  const allStyleIds = new Set<string>();
+  const allMissing = new Set<string>(rewritten.missingReferences);
+  const stylesheets: PreviewBundle['stylesheets'] = [];
+
+  for (const styleFile of rootStyleFiles) {
+    const resolved = resolveCssStylesheet(styleFile, byPath, assetPaths);
+    for (const id of resolved.dependencyFileIds) allStyleIds.add(id);
+    for (const missing of resolved.missingResources) {
+      allMissing.add(missing.missingPath);
+    }
+    stylesheets.push({
+      entryFileId: styleFile.id,
+      path: styleFile.path,
+      dependencyFileIds: resolved.dependencyFileIds,
+      css: resolved.css,
+      hasAssetTokens: resolved.hasAssetTokens,
+    });
   }
-  if (rewritten.missingReferences.length > 0) {
+
+  const allScriptIds = new Set<string>();
+  const orderedScriptContents: string[] = [];
+  for (const scriptFile of rootScriptFiles) {
+    const graph = resolveEsModuleGraph(scriptFile, byPath);
+    for (const id of graph.dependencyFileIds) allScriptIds.add(id);
+    for (const missing of graph.missingModules) allMissing.add(missing.missingPath);
+    for (const unit of graph.modules) orderedScriptContents.push(unit.code);
+  }
+
+  const unsupportedNotices: string[] = [];
+  if (allMissing.size > 0) {
+    const list = [...allMissing];
     unsupportedNotices.push(
-      `Unresolved local reference${rewritten.missingReferences.length === 1 ? '' : 's'}: ${rewritten.missingReferences.join(', ')}.`,
+      `Unresolved local reference${list.length === 1 ? '' : 's'}: ${list.slice(0, 4).join(', ')}${list.length > 4 ? '…' : ''}.`,
     );
   }
 
   return {
     sources: {
-      html: rewritten.html,
-      css: styleFiles.map((file) => file.content).join('\n\n'),
-      js: scriptFiles.map((file) => file.content).join('\n\n'),
+      html: entry.content,
+      css: stylesheets.map((sheet) => sheet.css).join('\n\n'),
+      js: orderedScriptContents.join('\n\n'),
     },
     entryFileId: workspace.entryFileId,
     activeWebsitePageId: entry.id,
-    scriptFileId: scriptFiles[0]?.id ?? null,
-    styleFileIds: styleFiles.map((file) => file.id),
-    scriptFileIds: scriptFiles.map((file) => file.id),
-    missingReferences: rewritten.missingReferences,
+    activeWebsitePagePath: entry.path,
+    scriptFileId: rootScriptFiles[0]?.id ?? null,
+    styleFileIds: [...allStyleIds],
+    scriptFileIds: [...allScriptIds],
+    stylesheets,
+    missingReferences: [...allMissing],
     unsupportedNotices,
+    dataSignature,
   };
 }
 

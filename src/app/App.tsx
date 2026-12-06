@@ -5,9 +5,12 @@ import { Toasts } from '@/components/Toasts';
 import { Topbar } from '@/components/Topbar';
 import { Dialog } from '@/components/Dialog';
 import { ImportDialog } from '@/features/archive/ImportDialog';
+import { AssetsDialog } from '@/features/assets/AssetsDialog';
 import { EditorPane } from '@/features/editor/EditorPane';
 import { DeveloperPanel } from '@/features/panel/DeveloperPanel';
 import { PreviewPanel } from '@/features/preview/PreviewPanel';
+import { NewProjectDialog } from '@/features/projects/NewProjectDialog';
+import { ProjectsDialog } from '@/features/projects/ProjectsDialog';
 import { SettingsDialog } from '@/features/settings/SettingsDialog';
 import { ShortcutsDialog } from '@/features/settings/ShortcutsDialog';
 import { useAutosave } from '@/hooks/useAutosave';
@@ -20,7 +23,15 @@ import { notify } from '@/stores/notification-store';
 const PANEL_MIN = 120;
 const PANEL_MAX = 520;
 
-type DialogName = 'settings' | 'shortcuts' | 'import' | 'reset' | null;
+type DialogName =
+  | 'new-project'
+  | 'projects'
+  | 'assets'
+  | 'settings'
+  | 'shortcuts'
+  | 'import'
+  | 'reset'
+  | null;
 
 export function App() {
   useTheme();
@@ -59,8 +70,9 @@ export function App() {
 
   useEffect(() => {
     const flush = () => {
-      if (useWorkspaceStore.getState().persistenceEnabled) {
-        void useWorkspaceStore.getState().saveNow();
+      const ws = useWorkspaceStore.getState();
+      if (ws.persistenceEnabled && ws.activeProject) {
+        void ws.saveNow({ projectId: ws.activeProject.id });
       }
     };
     window.addEventListener('pagehide', flush);
@@ -82,11 +94,12 @@ export function App() {
 
       if (key === 's') {
         event.preventDefault();
-        void useWorkspaceStore
-          .getState()
+        const ws = useWorkspaceStore.getState();
+        if (!ws.activeProject) return;
+        void ws
           .saveNow({ explicit: true })
           .then((ok) =>
-            notify(ok ? 'success' : 'warning', ok ? 'Workspace saved locally.' : 'Could not save the workspace.'),
+            notify(ok ? 'success' : 'warning', ok ? 'Project saved locally.' : 'Could not save the project.'),
           );
         return;
       }
@@ -127,7 +140,7 @@ export function App() {
     setResetting(false);
     setDialog(null);
     runPreview();
-    notify('success', 'Workspace reset to the starter project.');
+    notify('success', 'Current project reset to the starter template.');
   };
 
   if (!hydrated) {
@@ -142,6 +155,9 @@ export function App() {
   return (
     <div className="app-shell">
       <Topbar
+        onNewProject={() => setDialog('new-project')}
+        onOpenProjects={() => setDialog('projects')}
+        onOpenAssets={() => setDialog('assets')}
         onOpenSettings={() => setDialog('settings')}
         onOpenShortcuts={() => setDialog('shortcuts')}
         onOpenImport={() => setDialog('import')}
@@ -152,9 +168,15 @@ export function App() {
         <div
           className="editor-column"
           data-visible={!previewOpen || mobileView === 'editor'}
-          style={{ width: previewOpen ? `${splitRatio * 100}%` : '100%', flex: previewOpen ? undefined : '1 1 auto' }}
+          style={{
+            width: previewOpen ? `${splitRatio * 100}%` : '100%',
+            flex: previewOpen ? undefined : '1 1 auto',
+          }}
         >
-          <EditorPane />
+          <EditorPane
+            onNewProject={() => setDialog('new-project')}
+            onOpenImport={() => setDialog('import')}
+          />
         </div>
         {previewOpen && (
           <>
@@ -189,20 +211,30 @@ export function App() {
         </>
       ) : null}
 
-      <StatusBar onOpenShortcuts={() => setDialog('shortcuts')} />
+      <StatusBar
+        onOpenShortcuts={() => setDialog('shortcuts')}
+        onOpenProjects={() => setDialog('projects')}
+      />
 
-      <SettingsDialog open={dialog === 'settings'} onClose={() => setDialog(null)} />
-      <ShortcutsDialog open={dialog === 'shortcuts'} onClose={() => setDialog(null)} />
+      <NewProjectDialog open={dialog === 'new-project'} onClose={closeDialog} />
+      <ProjectsDialog
+        open={dialog === 'projects'}
+        onClose={closeDialog}
+        onNewProject={() => setDialog('new-project')}
+      />
+      <AssetsDialog open={dialog === 'assets'} onClose={closeDialog} />
+      <SettingsDialog open={dialog === 'settings'} onClose={closeDialog} />
+      <ShortcutsDialog open={dialog === 'shortcuts'} onClose={closeDialog} />
       <ImportDialog open={dialog === 'import'} onClose={closeDialog} />
 
       <Dialog
         open={dialog === 'reset'}
-        title="Reset workspace?"
-        description="This replaces all current workspace files with the starter project (index.html, style.css, script.js)."
-        onClose={() => setDialog(null)}
+        title="Reset current project?"
+        description="This replaces all files and assets in the current project with the starter template (index.html, style.css, script.js)."
+        onClose={closeDialog}
         footer={
           <>
-            <button type="button" className="ui-button ui-button--bordered" onClick={() => setDialog(null)}>
+            <button type="button" className="ui-button ui-button--bordered" onClick={closeDialog}>
               Cancel
             </button>
             <button
@@ -211,7 +243,7 @@ export function App() {
               disabled={resetting}
               onClick={() => void confirmReset()}
             >
-              {resetting ? 'Resetting…' : 'Reset workspace'}
+              {resetting ? 'Resetting…' : 'Reset project'}
             </button>
           </>
         }

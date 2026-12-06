@@ -1,6 +1,10 @@
 import JSZip from 'jszip';
-import type { ImportCandidate, ImportResult } from '@/types';
-import { normalizeProjectPath, projectBasename } from '@/services/project/project-paths';
+import type { ImportAssetCandidate, ImportCandidate, ImportResult } from '@/types';
+import {
+  classifyProjectAsset,
+  normalizeProjectPath,
+  projectBasename,
+} from '@/services/project/project-paths';
 import {
   ZIP_LIMITS,
   ZipImportError,
@@ -10,6 +14,9 @@ import {
   decodeSource,
   looksBinary,
   finalizeImport,
+  maxBytesForAssetCategory,
+  validateAssetSignature,
+  deriveProjectNameFromArchive,
 } from './source-import';
 
 export {
@@ -40,7 +47,7 @@ function readBounded(entry: JSZip.JSZipObject, limit: number, signal?: AbortSign
         stream.pause();
         chunks.length = 0;
         signal?.removeEventListener('abort', abort);
-        reject(new ZipImportError(`${entry.name} exceeds the archive extraction or 2 MB source limit.`));
+        reject(new ZipImportError(`${entry.name} exceeds the archive extraction or per-file size limit.`));
         return;
       }
       chunks.push(chunk);
@@ -84,11 +91,13 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
 
   const warnings: string[] = [];
   const candidates: ImportCandidate[] = [];
+  const assetCandidates: ImportAssetCandidate[] = [];
   const seenPaths = new Set<string>();
   let ignoredCount = 0;
   let totalBytes = 0;
   let unsafeCount = 0;
   let binaryCount = 0;
+  let invalidAssetCount = 0;
   let duplicateCount = 0;
 
   for (const entry of entries) {
@@ -111,7 +120,8 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
       continue;
     }
     const language = classifyExtension(path);
-    if (!language) {
+    const assetSpec = language ? null : classifyProjectAsset(path);
+    if (!language && !assetSpec) {
       ignoredCount += 1;
       continue;
     }
@@ -121,10 +131,15 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
       continue;
     }
 
+    const perFileLimit = language
+      ? ZIP_LIMITS.maxSourceFileBytes
+      : maxBytesForAssetCategory(assetSpec!.category);
+
     try {
+      const remainingBudget = ZIP_LIMITS.maxDecompressedBytes - totalBytes;
       const bytes = await readBounded(
         entry,
-        Math.min(ZIP_LIMITS.maxSourceFileBytes, ZIP_LIMITS.maxDecompressedBytes - totalBytes),
+        Math.min(perFileLimit, remainingBudget),
         signal,
       );
       totalBytes += bytes.byteLength;
@@ -135,30 +150,53 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
           )} MB safety limit.`,
         );
       }
-      if (bytes.byteLength > ZIP_LIMITS.maxSourceFileBytes) {
-        warnings.push(`${path} was skipped because it exceeds the per-file size limit.`);
-        ignoredCount += 1;
-        continue;
+
+      if (language) {
+        if (bytes.byteLength > ZIP_LIMITS.maxSourceFileBytes) {
+          warnings.push(`${path} was skipped because it exceeds the per-file size limit.`);
+          ignoredCount += 1;
+          continue;
+        }
+        const content = decodeSource(bytes);
+        if (looksBinary(content)) {
+          binaryCount += 1;
+          ignoredCount += 1;
+          continue;
+        }
+        seenPaths.add(path);
+        candidates.push({
+          path,
+          name: projectBasename(path),
+          content,
+          language,
+          size: bytes.byteLength,
+          origin: 'zip',
+        });
+      } else if (assetSpec) {
+        if (!validateAssetSignature(bytes, path)) {
+          invalidAssetCount += 1;
+          ignoredCount += 1;
+          continue;
+        }
+        seenPaths.add(path);
+        const blob = new Blob([bytes], { type: assetSpec.mimeType });
+        assetCandidates.push({
+          path,
+          name: projectBasename(path),
+          category: assetSpec.category,
+          mimeType: assetSpec.mimeType,
+          byteSize: bytes.byteLength,
+          blob,
+          origin: 'zip',
+        });
       }
-      const content = decodeSource(bytes);
-      if (looksBinary(content)) {
-        binaryCount += 1;
-        ignoredCount += 1;
-        continue;
-      }
-      seenPaths.add(path);
-      candidates.push({
-        path,
-        name: projectBasename(path),
-        content,
-        language,
-        size: bytes.byteLength,
-        origin: 'zip',
-      });
     } catch (error) {
       if (error instanceof ZipImportError) throw error;
       signal?.throwIfAborted();
-      throw new ZipImportError(`${path} could not be read as UTF-8 source.`);
+      if (language) {
+        throw new ZipImportError(`${path} could not be read as UTF-8 source.`);
+      }
+      throw new ZipImportError(`${path} could not be extracted from the ZIP archive.`);
     }
   }
 
@@ -171,6 +209,16 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
   if (binaryCount > 0) {
     warnings.push(`${binaryCount} file${binaryCount === 1 ? '' : 's'} with a source extension contained binary data and ${binaryCount === 1 ? 'was' : 'were'} ignored.`);
   }
+  if (invalidAssetCount > 0) {
+    warnings.push(`${invalidAssetCount} asset file${invalidAssetCount === 1 ? '' : 's'} failed signature validation and ${invalidAssetCount === 1 ? 'was' : 'were'} skipped.`);
+  }
 
-  return finalizeImport(candidates, warnings, ignoredCount, file.name);
+  return finalizeImport(
+    candidates,
+    assetCandidates,
+    warnings,
+    ignoredCount,
+    file.name,
+    deriveProjectNameFromArchive(file.name),
+  );
 }

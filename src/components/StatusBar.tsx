@@ -18,10 +18,14 @@ const SAVE_LABEL: Record<SaveStatus, string> = {
 
 interface StatusBarProps {
   onOpenShortcuts: () => void;
+  onOpenProjects?: () => void;
 }
 
-export function StatusBar({ onOpenShortcuts }: StatusBarProps) {
+export function StatusBar({ onOpenShortcuts, onOpenProjects }: StatusBarProps) {
   const saveStatus = useWorkspaceStore((state) => state.saveStatus);
+  const saveError = useWorkspaceStore((state) => state.saveError);
+  const saveErrorKind = useWorkspaceStore((state) => state.saveErrorKind);
+  const activeProject = useWorkspaceStore((state) => state.activeProject);
   const workspace = useWorkspaceStore((state) => state.workspace);
   const position = useEditorStore((state) => state.position);
   const errorCount = useDiagnosticsStore(selectErrorCount);
@@ -32,11 +36,19 @@ export function StatusBar({ onOpenShortcuts }: StatusBarProps) {
   const languageLabel = activeFile ? LANGUAGE_LABEL[activeFile.language] : 'No file';
   const bytes = activeFile ? new TextEncoder().encode(activeFile.content).length : 0;
 
+  const statusText =
+    saveStatus === 'error' && saveErrorKind === 'quota'
+      ? 'Quota exceeded'
+      : saveStatus === 'unavailable' && saveErrorKind === 'security'
+        ? 'Storage blocked'
+        : SAVE_LABEL[saveStatus];
+
   return (
     <footer className="statusbar" aria-label="Status bar">
       <div className="statusbar__group">
-        <span
-          className="statusbar__item"
+        <button
+          type="button"
+          className="statusbar__item statusbar__item--button"
           data-tone={
             saveStatus === 'error'
               ? 'error'
@@ -46,6 +58,8 @@ export function StatusBar({ onOpenShortcuts }: StatusBarProps) {
                   ? 'warning'
                   : undefined
           }
+          title={saveError ?? 'Manage saved projects and storage'}
+          onClick={() => onOpenProjects?.()}
         >
           {saveStatus === 'saving' || saveStatus === 'loading' ? (
             <Loader2 size={11} strokeWidth={2} aria-hidden="true" />
@@ -54,8 +68,16 @@ export function StatusBar({ onOpenShortcuts }: StatusBarProps) {
           ) : (
             <CheckCircle2 size={11} strokeWidth={2} aria-hidden="true" />
           )}
-          {SAVE_LABEL[saveStatus]}
-        </span>
+          {statusText}
+        </button>
+        {activeProject ? (
+          <>
+            <span className="statusbar__separator statusbar__item--optional" aria-hidden="true" />
+            <span className="statusbar__item statusbar__item--secondary statusbar__item--optional">
+              {activeProject.name}
+            </span>
+          </>
+        ) : null}
       </div>
 
       <div className="statusbar__group statusbar__group--right">

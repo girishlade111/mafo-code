@@ -3,12 +3,39 @@ import { useWorkspaceStore } from '@/stores/workspace-store';
 
 const AUTOSAVE_DELAY = 700;
 
+let activeTimer: number | null = null;
+let scheduledProjectId: string | null = null;
+
+export function cancelPendingAutosave(projectId?: string): void {
+  if (activeTimer === null) return;
+  if (projectId && scheduledProjectId !== projectId) return;
+  window.clearTimeout(activeTimer);
+  activeTimer = null;
+  scheduledProjectId = null;
+}
+
+export async function flushPendingAutosave(expectedProjectId?: string): Promise<boolean> {
+  const state = useWorkspaceStore.getState();
+  const targetId = expectedProjectId ?? state.workspace.id;
+  if (activeTimer !== null && (!expectedProjectId || scheduledProjectId === expectedProjectId)) {
+    window.clearTimeout(activeTimer);
+    activeTimer = null;
+    scheduledProjectId = null;
+  }
+  if (!state.persistenceEnabled || !state.activeProject || !targetId) {
+    return true;
+  }
+  if (state.workspace.id !== targetId) return true;
+  return state.saveNow({ projectId: targetId });
+}
+
 function workspaceSignature(workspace: ReturnType<typeof useWorkspaceStore.getState>['workspace']): string {
   const fileParts = workspace.fileOrder.map((id) => {
     const file = workspace.files[id];
     return file ? `${file.id}:${file.path}:${file.revision}:${file.content.length}` : id;
   });
   return [
+    workspace.id,
     workspace.activeFileId ?? '',
     workspace.entryFileId ?? '',
     workspace.activeWebsitePageId ?? '',
@@ -19,33 +46,40 @@ function workspaceSignature(workspace: ReturnType<typeof useWorkspaceStore.getSt
 
 export function useAutosave(): void {
   const workspace = useWorkspaceStore((state) => state.workspace);
+  const activeProjectId = useWorkspaceStore((state) => state.activeProject?.id ?? null);
   const hydrated = useWorkspaceStore((state) => state.hydrated);
-  const timerRef = useRef<number | null>(null);
   const lastSignature = useRef<string>('');
-  const initializedRef = useRef(false);
+  const lastProjectId = useRef<string | null>(null);
 
   useEffect(() => {
     if (!hydrated) return undefined;
     const signature = workspaceSignature(workspace);
-    if (!initializedRef.current) {
-      initializedRef.current = true;
+
+    // Reset signature baseline cleanly whenever project switches.
+    if (lastProjectId.current !== activeProjectId) {
+      cancelPendingAutosave();
+      lastProjectId.current = activeProjectId;
       lastSignature.current = signature;
       return undefined;
     }
+
+    if (!activeProjectId) return undefined;
     if (signature === lastSignature.current) return undefined;
     lastSignature.current = signature;
 
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      void useWorkspaceStore.getState().saveNow();
+    cancelPendingAutosave();
+    const targetProjectId = activeProjectId;
+    scheduledProjectId = targetProjectId;
+    activeTimer = window.setTimeout(() => {
+      activeTimer = null;
+      scheduledProjectId = null;
+      const current = useWorkspaceStore.getState();
+      if (current.activeProject?.id !== targetProjectId) return;
+      void current.saveNow({ projectId: targetProjectId });
     }, AUTOSAVE_DELAY);
 
     return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
+      cancelPendingAutosave(targetProjectId);
     };
-  }, [workspace, hydrated]);
+  }, [workspace, activeProjectId, hydrated]);
 }

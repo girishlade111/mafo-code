@@ -1,4 +1,4 @@
-import type { ProjectLanguage } from '@/types';
+import type { AssetCategory, ProjectLanguage } from '@/types';
 
 export const PROJECT_LANGUAGES: readonly ProjectLanguage[] = [
   'html',
@@ -30,6 +30,22 @@ export const MONACO_LANGUAGE: Record<ProjectLanguage, string> = {
   javascript: 'javascript',
   json: 'json',
   markdown: 'markdown',
+};
+
+export const ASSET_CATEGORIES: readonly AssetCategory[] = [
+  'image',
+  'svg',
+  'font',
+  'video',
+  'audio',
+];
+
+export const ASSET_CATEGORY_LABEL: Record<AssetCategory, string> = {
+  image: 'Image',
+  svg: 'SVG',
+  font: 'Font',
+  video: 'Video',
+  audio: 'Audio',
 };
 
 export interface ProjectImportFile {

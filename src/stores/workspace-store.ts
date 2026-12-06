@@ -2,13 +2,20 @@ import { create } from 'zustand';
 import type {
   ImportApplyOptions,
   ImportApplyResult,
+  ImportAssetCandidate,
   ImportCandidate,
+  ProjectAssetMeta,
+  ProjectAssetRecord,
   ProjectFile,
+  ProjectRecord,
   ProjectWorkspace,
   SaveStatus,
   SourceFiles,
+  StorageErrorKind,
+  VirtualNavigationEntry,
 } from '@/types';
 import {
+  classifyProjectAsset,
   classifyProjectLanguage,
   normalizeProjectPath,
   projectBasename,
@@ -20,35 +27,84 @@ import {
   chooseEntryFileId,
   cloneWorkspace,
   createDefaultWorkspace,
+  createEmptyWorkspace,
   createProjectFile,
+  estimateAssetsBytes,
+  estimateWorkspaceSourceBytes,
+  findCustom404Page,
   findFileById,
   findFileByPath,
   orderedProjectFiles,
   pathExists,
   repairWorkspace,
+  resolveVirtualHtmlPage,
   uniqueProjectPath,
+  WORKSPACE_RECORD_ID,
 } from '@/services/project/virtual-filesystem';
 import { derivePreviewBundle, type PreviewBundle } from '@/services/project/preview-adapter';
 import {
+  classifyStorageError,
+  deleteAllProjectRecords,
+  deleteProjectRecord,
   describeStorageError,
-  loadWorkspace,
-  saveWorkspace,
+  duplicateProjectRecord,
+  getActiveProjectIdPref,
+  hasInitializedProjectsPref,
+  listProjects,
+  loadInitialProject,
+  loadProject,
+  markInitializedProjectsPref,
+  renameProjectRecord,
+  saveProject,
+  setActiveProjectIdPref,
 } from '@/services/storage/workspace-repository';
+import {
+  deleteAssetRecord,
+  getAssetBlob,
+  replaceProjectAssets,
+  saveAssetRecord,
+  saveProjectAssetRecords,
+  stripAssetBlob,
+} from '@/services/storage/asset-repository';
+import { CURRENT_SCHEMA_VERSION } from '@/services/project/virtual-filesystem';
+import { runtimeAssetRegistry } from '@/services/runtime/asset-registry';
+import { cancelPendingAutosave, flushPendingAutosave } from '@/hooks/useAutosave';
+import { createId } from '@/utils/id';
+
+const deletedProjectIds = new Set<string>();
+const inFlightSaves = new Map<string, number>();
+
+export function resetWorkspaceRuntimeGuards(): void {
+  deletedProjectIds.clear();
+  inFlightSaves.clear();
+}
 
 interface WorkspaceState {
+  activeProject: ProjectRecord | null;
+  projects: ProjectRecord[];
   workspace: ProjectWorkspace;
-  /** Derived single-page preview bundle. Never mutate directly. */
+  assets: Record<string, ProjectAssetMeta>;
+  /** Derived page-aware preview bundle. Never mutate directly. */
   previewBundle: PreviewBundle;
   /** Derived single-page preview inputs. Never mutate directly. */
   sources: SourceFiles;
+  navigationHistory: VirtualNavigationEntry[];
+  navigationIndex: number;
+  missingPageState: { requestedPath: string; fromPath: string } | null;
+  currentQuery: string;
+  currentHash: string;
   hydrated: boolean;
   persistenceEnabled: boolean;
   saveStatus: SaveStatus;
   saveError: string | null;
+  saveErrorKind: StorageErrorKind | null;
   lastSavedAt: number | null;
   hydrate: () => Promise<void>;
+  refreshProjects: () => Promise<ProjectRecord[]>;
   getFileById: (fileId: string) => ProjectFile | null;
   getFileByPath: (path: string) => ProjectFile | null;
+  getAssetById: (assetId: string) => ProjectAssetMeta | null;
+  getAssetByPath: (path: string) => ProjectAssetMeta | null;
   setFileContent: (fileId: string, value: string) => void;
   updateFileContent: (fileId: string, value: string) => void;
   createFile: (path: string, content?: string) => ProjectFile;
@@ -59,6 +115,20 @@ interface WorkspaceState {
   setActiveFile: (fileId: string) => void;
   setEntryFile: (fileId: string) => boolean;
   setActiveWebsitePage: (fileId: string | null) => boolean;
+  navigatePreview: (
+    reference: string,
+    options?: { fromPath?: string; replace?: boolean },
+  ) => { status: 'navigated' | 'missing' | 'invalid'; path?: string };
+  navigateBack: () => boolean;
+  navigateForward: () => boolean;
+  navigateHome: () => boolean;
+  addAssets: (
+    candidates: ImportAssetCandidate[],
+    options?: { conflict?: 'skip' | 'overwrite' | 'rename' },
+  ) => Promise<ImportApplyResult>;
+  replaceAssetFile: (assetId: string, file: File) => Promise<ProjectAssetMeta | null>;
+  renameAsset: (assetId: string, path: string) => Promise<ProjectAssetMeta>;
+  deleteAsset: (assetId: string) => Promise<boolean>;
   mergeProject: (
     files: ImportCandidate[],
     options?: Omit<ImportApplyOptions, 'mode'>,
@@ -67,24 +137,96 @@ interface WorkspaceState {
     files: ImportCandidate[],
     options?: Omit<ImportApplyOptions, 'mode'>,
   ) => ImportApplyResult;
-  applyImport: (files: ImportCandidate[], options: ImportApplyOptions) => ImportApplyResult;
+  applyImport: (
+    files: ImportCandidate[],
+    options: ImportApplyOptions,
+    assets?: ImportAssetCandidate[],
+  ) => Promise<ImportApplyResult> | ImportApplyResult;
+  createNewProject: (options: {
+    name: string;
+    template: 'starter' | 'blank';
+  }) => Promise<{ ok: boolean; error?: string }>;
+  openProject: (projectId: string) => Promise<{ ok: boolean; error?: string }>;
+  renameProject: (projectId: string, name: string) => Promise<boolean>;
+  duplicateProject: (projectId: string, name: string) => Promise<ProjectRecord | null>;
+  deleteProject: (projectId: string) => Promise<boolean>;
+  deleteAllProjects: () => Promise<boolean>;
   setWorkspace: (workspace: ProjectWorkspace) => void;
   resetWorkspace: () => Promise<void>;
-  saveNow: (options?: { explicit?: boolean }) => Promise<boolean>;
+  saveNow: (options?: { explicit?: boolean; projectId?: string }) => Promise<boolean>;
 }
 
 let hydrationPromise: Promise<void> | null = null;
 
-const initialWorkspace = createDefaultWorkspace();
+function createStarterProjectRecord(
+  workspace: ProjectWorkspace,
+  name = 'Starter Project',
+): ProjectRecord {
+  const now = workspace.updatedAt || Date.now();
+  return {
+    id: workspace.id,
+    name,
+    createdAt: now,
+    updatedAt: now,
+    lastOpenedAt: now,
+    fileCount: workspace.fileOrder.length,
+    assetCount: 0,
+    estimatedByteSize: estimateWorkspaceSourceBytes(workspace),
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+  };
+}
+
+function initialNavState(workspace: ProjectWorkspace): Pick<
+  WorkspaceState,
+  'navigationHistory' | 'navigationIndex' | 'missingPageState' | 'currentQuery' | 'currentHash'
+> {
+  const page = workspace.activeWebsitePageId
+    ? workspace.files[workspace.activeWebsitePageId]
+    : null;
+  if (!page) {
+    return {
+      navigationHistory: [],
+      navigationIndex: -1,
+      missingPageState: null,
+      currentQuery: '',
+      currentHash: '',
+    };
+  }
+  return {
+    navigationHistory: [{ fileId: page.id, path: page.path, query: '', hash: '' }],
+    navigationIndex: 0,
+    missingPageState: null,
+    currentQuery: '',
+    currentHash: '',
+  };
+}
 
 function present(
   workspace: ProjectWorkspace,
-): Pick<WorkspaceState, 'workspace' | 'previewBundle' | 'sources'> {
-  const previewBundle = derivePreviewBundle(workspace);
+  assets: Record<string, ProjectAssetMeta>,
+): Pick<WorkspaceState, 'workspace' | 'assets' | 'previewBundle' | 'sources'> {
+  const previewBundle = derivePreviewBundle(workspace, assets);
   return {
     workspace,
+    assets,
     previewBundle,
     sources: previewBundle.sources,
+  };
+}
+
+function syncActiveProjectMeta(
+  project: ProjectRecord | null,
+  workspace: ProjectWorkspace,
+  assets: Record<string, ProjectAssetMeta>,
+): ProjectRecord | null {
+  if (!project) return null;
+  return {
+    ...project,
+    fileCount: workspace.fileOrder.length,
+    assetCount: Object.keys(assets).length,
+    estimatedByteSize:
+      estimateWorkspaceSourceBytes(workspace) + estimateAssetsBytes(Object.values(assets)),
+    updatedAt: workspace.updatedAt,
   };
 }
 
@@ -107,43 +249,91 @@ function withContent(workspace: ProjectWorkspace, fileId: string, content: strin
   };
 }
 
+function assetsToMap(list: ProjectAssetMeta[]): Record<string, ProjectAssetMeta> {
+  const map: Record<string, ProjectAssetMeta> = {};
+  for (const item of list) map[item.id] = item;
+  return map;
+}
+
+const initialWorkspace = createDefaultWorkspace();
+const initialProject = createStarterProjectRecord(initialWorkspace);
+
 export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
-  ...present(initialWorkspace),
+  activeProject: initialProject,
+  projects: [initialProject],
+  ...present(initialWorkspace, {}),
+  ...initialNavState(initialWorkspace),
   hydrated: false,
   persistenceEnabled: false,
   saveStatus: 'loading',
   saveError: null,
+  saveErrorKind: null,
   lastSavedAt: null,
 
   hydrate: () => {
     if (hydrationPromise) return hydrationPromise;
     hydrationPromise = (async () => {
-      const result = await loadWorkspace();
+      const result = await loadInitialProject();
       if (result.status === 'found') {
+        deletedProjectIds.delete(result.project.id);
+        const assetsMap = assetsToMap(result.assets);
+        const repaired = repairWorkspace(result.workspace);
+        const projects = await listProjects();
         set({
-          ...present(repairWorkspace(result.workspace)),
+          activeProject: result.project,
+          projects,
+          ...present(repaired, assetsMap),
+          ...initialNavState(repaired),
           hydrated: true,
           persistenceEnabled: true,
           saveStatus: 'saved',
-          lastSavedAt: result.updatedAt,
+          lastSavedAt: result.project.updatedAt,
           saveError: null,
+          saveErrorKind: null,
         });
         return;
       }
+
       if (result.status === 'empty') {
-        const workspace = createDefaultWorkspace();
+        if (hasInitializedProjectsPref() && getActiveProjectIdPref() === null) {
+          const empty = createEmptyWorkspace(Date.now(), '');
+          set({
+            activeProject: null,
+            projects: [],
+            ...present(empty, {}),
+            ...initialNavState(empty),
+            hydrated: true,
+            persistenceEnabled: true,
+            saveStatus: 'idle',
+            saveError: null,
+            saveErrorKind: null,
+          });
+          return;
+        }
+
+        const workspace = createDefaultWorkspace(Date.now(), WORKSPACE_RECORD_ID);
+        const starter = createStarterProjectRecord(workspace);
+        deletedProjectIds.delete(starter.id);
         set({
-          ...present(workspace),
+          activeProject: starter,
+          projects: [starter],
+          ...present(workspace, {}),
+          ...initialNavState(workspace),
           hydrated: true,
           persistenceEnabled: true,
           saveStatus: 'idle',
           saveError: null,
+          saveErrorKind: null,
         });
-        await get().saveNow();
+        await get().saveNow({ explicit: true });
         return;
       }
+
       set({
-        ...present(createDefaultWorkspace()),
+        activeProject: initialProject,
+        projects: [initialProject],
+        ...present(createDefaultWorkspace(), {}),
+        ...initialNavState(initialWorkspace),
         hydrated: true,
         persistenceEnabled: false,
         saveStatus: result.status === 'invalid' ? 'error' : 'unavailable',
@@ -151,9 +341,16 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
           result.status === 'invalid'
             ? `${result.message} Existing local code was left untouched. Export a backup before saving.`
             : result.message,
+        saveErrorKind: result.errorKind,
       });
     })();
     return hydrationPromise;
+  },
+
+  refreshProjects: async () => {
+    const projects = await listProjects();
+    set({ projects });
+    return projects;
   },
 
   getFileById: (fileId) => findFileById(get().workspace, fileId),
@@ -166,11 +363,25 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     }
   },
 
+  getAssetById: (assetId) => get().assets[assetId] ?? null,
+
+  getAssetByPath: (path) => {
+    try {
+      const normalized = normalizeProjectPath(path);
+      return Object.values(get().assets).find((a) => a.path === normalized) ?? null;
+    } catch {
+      return null;
+    }
+  },
+
   setFileContent: (fileId, value) => {
     const state = get();
     const next = withContent(state.workspace, fileId, value);
     if (next === state.workspace) return;
-    set(present(next));
+    set({
+      ...present(next, state.assets),
+      activeProject: syncActiveProjectMeta(state.activeProject, next, state.assets),
+    });
   },
 
   updateFileContent: (fileId, value) => {
@@ -186,8 +397,8 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         `Unsupported file extension: ${projectExtension(normalized) || 'none'}.`,
       );
     }
-    if (pathExists(state.workspace, normalized)) {
-      throw new ProjectPathError('A file with that path already exists.');
+    if (pathExists(state.workspace, normalized, state.assets)) {
+      throw new ProjectPathError('A file or asset with that path already exists.');
     }
     const now = Date.now();
     const file = createProjectFile(normalized, content, language, now);
@@ -216,7 +427,17 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       activeWebsitePageId,
       updatedAt: now,
     };
-    set(present(workspace));
+
+    let navUpdate: Partial<WorkspaceState> = {};
+    if (!currentWebsite && activeWebsitePageId === file.id) {
+      navUpdate = initialNavState(workspace);
+    }
+
+    set({
+      ...present(workspace, state.assets),
+      ...navUpdate,
+      activeProject: syncActiveProjectMeta(state.activeProject, workspace, state.assets),
+    });
     return file;
   },
 
@@ -242,6 +463,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         throw new ProjectPathError('A file with that path already exists.');
       }
     }
+    if (Object.values(state.assets).some((asset) => asset.path === normalized)) {
+      throw new ProjectPathError('An asset with that path already exists.');
+    }
     const now = Date.now();
     const updated: ProjectFile = {
       ...file,
@@ -256,7 +480,14 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       files: { ...state.workspace.files, [fileId]: updated },
       updatedAt: now,
     };
-    set(present(workspace));
+    const navigationHistory = state.navigationHistory.map((entry) =>
+      entry.fileId === fileId ? { ...entry, path: updated.path } : entry,
+    );
+    set({
+      ...present(workspace, state.assets),
+      navigationHistory,
+      activeProject: syncActiveProjectMeta(state.activeProject, workspace, state.assets),
+    });
     return updated;
   },
 
@@ -274,12 +505,12 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
           `Unsupported file extension: ${projectExtension(resolvedPath) || 'none'}.`,
         );
       }
-      if (pathExists(state.workspace, resolvedPath)) {
-        throw new ProjectPathError('A file with that path already exists.');
+      if (pathExists(state.workspace, resolvedPath, state.assets)) {
+        throw new ProjectPathError('A file or asset with that path already exists.');
       }
       resolvedLanguage = nextLanguage;
     } else {
-      resolvedPath = uniqueProjectPath(state.workspace, file.path);
+      resolvedPath = uniqueProjectPath(state.workspace, file.path, state.assets);
     }
     const now = Date.now();
     const copy = createProjectFile(resolvedPath, file.content, resolvedLanguage, now);
@@ -293,7 +524,10 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       activeFileId: copy.id,
       updatedAt: now,
     };
-    set(present(workspace));
+    set({
+      ...present(workspace, state.assets),
+      activeProject: syncActiveProjectMeta(state.activeProject, workspace, state.assets),
+    });
     return copy;
   },
 
@@ -326,13 +560,66 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       activeWebsitePageId,
       updatedAt: Date.now(),
     });
-    set(present(repaired));
+
+    const filteredHistory = state.navigationHistory.filter(
+      (entry) => entry.fileId === null || Boolean(repaired.files[entry.fileId]),
+    );
+    const nextNav =
+      filteredHistory.length > 0
+        ? {
+            navigationHistory: filteredHistory,
+            navigationIndex: Math.min(state.navigationIndex, filteredHistory.length - 1),
+          }
+        : initialNavState(repaired);
+
+    set({
+      ...present(repaired, state.assets),
+      ...nextNav,
+      missingPageState: null,
+      activeProject: syncActiveProjectMeta(state.activeProject, repaired, state.assets),
+    });
     return true;
   },
 
   selectFile: (fileId) => {
     const state = get();
-    if (!state.workspace.files[fileId] || state.workspace.activeFileId === fileId) return;
+    const file = state.workspace.files[fileId];
+    if (!file) return;
+    if (file.language === 'html') {
+      const shouldUpdatePage =
+        state.workspace.activeWebsitePageId !== fileId || state.missingPageState !== null;
+      const nextWorkspace: ProjectWorkspace = {
+        ...state.workspace,
+        activeFileId: fileId,
+        activeWebsitePageId: fileId,
+      };
+      if (shouldUpdatePage) {
+        const nextEntry: VirtualNavigationEntry = {
+          fileId: file.id,
+          path: file.path,
+          query: '',
+          hash: '',
+        };
+        const history = state.navigationHistory.slice(0, state.navigationIndex + 1);
+        const top = history[history.length - 1];
+        if (!top || top.fileId !== file.id || top.missingRequestedPath) {
+          history.push(nextEntry);
+        }
+        set({
+          ...present(nextWorkspace, state.assets),
+          navigationHistory: history,
+          navigationIndex: history.length - 1,
+          missingPageState: null,
+          currentQuery: '',
+          currentHash: '',
+        });
+      } else if (state.workspace.activeFileId !== fileId) {
+        set({ workspace: nextWorkspace });
+      }
+      return;
+    }
+
+    if (state.workspace.activeFileId === fileId) return;
     set({
       workspace: {
         ...state.workspace,
@@ -349,16 +636,29 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     const state = get();
     const file = state.workspace.files[fileId];
     if (!file || file.language !== 'html') return false;
-    if (state.workspace.entryFileId === fileId && state.workspace.activeWebsitePageId === fileId) {
+    if (
+      state.workspace.entryFileId === fileId &&
+      state.workspace.activeWebsitePageId === fileId &&
+      state.missingPageState === null
+    ) {
       return true;
     }
-    const next = {
+    const next: ProjectWorkspace = {
       ...state.workspace,
       entryFileId: fileId,
       activeWebsitePageId: fileId,
       updatedAt: Date.now(),
     };
-    set(present(next));
+    const history = state.navigationHistory.slice(0, state.navigationIndex + 1);
+    history.push({ fileId: file.id, path: file.path, query: '', hash: '' });
+    set({
+      ...present(next, state.assets),
+      navigationHistory: history,
+      navigationIndex: history.length - 1,
+      missingPageState: null,
+      currentQuery: '',
+      currentHash: '',
+    });
     return true;
   },
 
@@ -366,31 +666,533 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     const state = get();
     if (fileId === null) {
       if (state.workspace.activeWebsitePageId === null) return true;
-      set(present({ ...state.workspace, activeWebsitePageId: null }));
+      set(present({ ...state.workspace, activeWebsitePageId: null }, state.assets));
       return true;
     }
     const file = state.workspace.files[fileId];
     if (!file || file.language !== 'html') return false;
-    if (state.workspace.activeWebsitePageId === fileId) return true;
-    set(present({ ...state.workspace, activeWebsitePageId: fileId }));
+    const history = state.navigationHistory.slice(0, state.navigationIndex + 1);
+    const top = history[history.length - 1];
+    if (!top || top.fileId !== file.id || top.missingRequestedPath) {
+      history.push({ fileId: file.id, path: file.path, query: '', hash: '' });
+    }
+    set({
+      ...present({ ...state.workspace, activeWebsitePageId: fileId }, state.assets),
+      navigationHistory: history,
+      navigationIndex: history.length - 1,
+      missingPageState: null,
+      currentQuery: '',
+      currentHash: '',
+    });
     return true;
   },
 
-  mergeProject: (candidates, options = { conflict: 'skip' }) =>
-    get().applyImport(candidates, { ...options, mode: 'merge' }),
-
-  replaceProject: (candidates, options = { conflict: 'overwrite' }) =>
-    get().applyImport(candidates, { ...options, mode: 'replace' }),
-
-  applyImport: (candidates, options) => {
+  navigatePreview: (reference, options) => {
     const state = get();
+    const currentPage = state.workspace.activeWebsitePageId
+      ? state.workspace.files[state.workspace.activeWebsitePageId]
+      : null;
+    const fromPath =
+      options?.fromPath ??
+      state.missingPageState?.fromPath ??
+      currentPage?.path ??
+      'index.html';
+
+    const resolved = resolveVirtualHtmlPage(state.workspace, reference, fromPath);
+    if (!resolved) {
+      return { status: 'invalid' };
+    }
+
+    if (resolved.file) {
+      const target = resolved.file;
+      const nextEntry: VirtualNavigationEntry = {
+        fileId: target.id,
+        path: target.path,
+        query: resolved.query,
+        hash: resolved.hash,
+      };
+      const baseHistory = options?.replace
+        ? state.navigationHistory.slice(0, Math.max(0, state.navigationIndex))
+        : state.navigationHistory.slice(0, state.navigationIndex + 1);
+      baseHistory.push(nextEntry);
+      const nextWorkspace: ProjectWorkspace = {
+        ...state.workspace,
+        activeWebsitePageId: target.id,
+      };
+      set({
+        ...present(nextWorkspace, state.assets),
+        navigationHistory: baseHistory,
+        navigationIndex: baseHistory.length - 1,
+        missingPageState: null,
+        currentQuery: resolved.query,
+        currentHash: resolved.hash,
+      });
+      return { status: 'navigated', path: target.path };
+    }
+
+    // Missing local HTML page: never touch host routes.
+    const custom404 = findCustom404Page(state.workspace);
+    const missingInfo = {
+      requestedPath: resolved.requestedPath,
+      fromPath,
+    };
+    const nextEntry: VirtualNavigationEntry = {
+      fileId: custom404?.id ?? null,
+      path: custom404?.path ?? resolved.requestedPath,
+      query: resolved.query,
+      hash: resolved.hash,
+      missingRequestedPath: resolved.requestedPath,
+      fromPath,
+    };
+    const baseHistory = options?.replace
+      ? state.navigationHistory.slice(0, Math.max(0, state.navigationIndex))
+      : state.navigationHistory.slice(0, state.navigationIndex + 1);
+    baseHistory.push(nextEntry);
+
+    if (custom404) {
+      const nextWorkspace: ProjectWorkspace = {
+        ...state.workspace,
+        activeWebsitePageId: custom404.id,
+      };
+      set({
+        ...present(nextWorkspace, state.assets),
+        navigationHistory: baseHistory,
+        navigationIndex: baseHistory.length - 1,
+        missingPageState: missingInfo,
+        currentQuery: resolved.query,
+        currentHash: resolved.hash,
+      });
+    } else {
+      set({
+        navigationHistory: baseHistory,
+        navigationIndex: baseHistory.length - 1,
+        missingPageState: missingInfo,
+        currentQuery: resolved.query,
+        currentHash: resolved.hash,
+      });
+    }
+    return { status: 'missing', path: resolved.requestedPath };
+  },
+
+  navigateBack: () => {
+    const state = get();
+    if (state.navigationIndex <= 0) return false;
+    const nextIndex = state.navigationIndex - 1;
+    const entry = state.navigationHistory[nextIndex];
+    if (!entry) return false;
+    if (entry.missingRequestedPath && !entry.fileId) {
+      set({
+        navigationIndex: nextIndex,
+        missingPageState: {
+          requestedPath: entry.missingRequestedPath,
+          fromPath: entry.fromPath ?? 'index.html',
+        },
+        currentQuery: entry.query,
+        currentHash: entry.hash,
+      });
+      return true;
+    }
+    const targetFile = entry.fileId ? state.workspace.files[entry.fileId] : null;
+    if (!targetFile) return false;
+    const nextWorkspace = { ...state.workspace, activeWebsitePageId: targetFile.id };
+    set({
+      ...present(nextWorkspace, state.assets),
+      navigationIndex: nextIndex,
+      missingPageState: entry.missingRequestedPath
+        ? {
+            requestedPath: entry.missingRequestedPath,
+            fromPath: entry.fromPath ?? 'index.html',
+          }
+        : null,
+      currentQuery: entry.query,
+      currentHash: entry.hash,
+    });
+    return true;
+  },
+
+  navigateForward: () => {
+    const state = get();
+    if (state.navigationIndex >= state.navigationHistory.length - 1) return false;
+    const nextIndex = state.navigationIndex + 1;
+    const entry = state.navigationHistory[nextIndex];
+    if (!entry) return false;
+    if (entry.missingRequestedPath && !entry.fileId) {
+      set({
+        navigationIndex: nextIndex,
+        missingPageState: {
+          requestedPath: entry.missingRequestedPath,
+          fromPath: entry.fromPath ?? 'index.html',
+        },
+        currentQuery: entry.query,
+        currentHash: entry.hash,
+      });
+      return true;
+    }
+    const targetFile = entry.fileId ? state.workspace.files[entry.fileId] : null;
+    if (!targetFile) return false;
+    const nextWorkspace = { ...state.workspace, activeWebsitePageId: targetFile.id };
+    set({
+      ...present(nextWorkspace, state.assets),
+      navigationIndex: nextIndex,
+      missingPageState: entry.missingRequestedPath
+        ? {
+            requestedPath: entry.missingRequestedPath,
+            fromPath: entry.fromPath ?? 'index.html',
+          }
+        : null,
+      currentQuery: entry.query,
+      currentHash: entry.hash,
+    });
+    return true;
+  },
+
+  navigateHome: () => {
+    const state = get();
+    const entryId = state.workspace.entryFileId;
+    if (!entryId || !state.workspace.files[entryId]) return false;
+    return get().setActiveWebsitePage(entryId);
+  },
+
+  addAssets: async (candidates, options) => {
+    const state = get();
+    const projectId = state.workspace.id;
+    const conflictAction = options?.conflict ?? 'overwrite';
+    const now = Date.now();
+    const nextAssets = { ...state.assets };
+    const toSave: ProjectAssetRecord[] = [];
     let added = 0;
     let updated = 0;
     let skipped = 0;
     let renamed = 0;
+
+    for (const candidate of candidates) {
+      let normalized: string;
+      try {
+        normalized = normalizeProjectPath(candidate.path);
+      } catch {
+        skipped += 1;
+        continue;
+      }
+      if (findFileByPath(state.workspace, normalized)) {
+        skipped += 1;
+        continue;
+      }
+
+      const existing = Object.values(nextAssets).find((a) => a.path === normalized);
+      if (existing) {
+        if (conflictAction === 'skip') {
+          skipped += 1;
+          continue;
+        }
+        if (conflictAction === 'rename') {
+          const unique = uniqueProjectPath(state.workspace, normalized, nextAssets);
+          const id = createId('asset');
+          const record: ProjectAssetRecord = {
+            id,
+            projectId,
+            name: projectBasename(unique),
+            path: unique,
+            category: candidate.category,
+            mimeType: candidate.mimeType,
+            byteSize: candidate.byteSize,
+            revision: 1,
+            createdAt: now,
+            updatedAt: now,
+            blob: candidate.blob,
+          };
+          nextAssets[id] = stripAssetBlob(record);
+          toSave.push(record);
+          renamed += 1;
+          added += 1;
+          continue;
+        }
+        const updatedRecord: ProjectAssetRecord = {
+          ...existing,
+          category: candidate.category,
+          mimeType: candidate.mimeType,
+          byteSize: candidate.byteSize,
+          revision: existing.revision + 1,
+          updatedAt: now,
+          blob: candidate.blob,
+        };
+        nextAssets[existing.id] = stripAssetBlob(updatedRecord);
+        toSave.push(updatedRecord);
+        runtimeAssetRegistry.invalidateAsset(projectId, existing.id);
+        updated += 1;
+        continue;
+      }
+
+      const id = createId('asset');
+      const record: ProjectAssetRecord = {
+        id,
+        projectId,
+        name: projectBasename(normalized),
+        path: normalized,
+        category: candidate.category,
+        mimeType: candidate.mimeType,
+        byteSize: candidate.byteSize,
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+        blob: candidate.blob,
+      };
+      nextAssets[id] = stripAssetBlob(record);
+      toSave.push(record);
+      added += 1;
+    }
+
+    await saveProjectAssetRecords(toSave);
+    set({
+      ...present(state.workspace, nextAssets),
+      activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+    });
+    await get().saveNow();
+    return { added, updated, skipped, renamed };
+  },
+
+  replaceAssetFile: async (assetId, file) => {
+    const state = get();
+    const existing = state.assets[assetId];
+    if (!existing) return null;
+    const spec = classifyProjectAsset(file.name);
     const now = Date.now();
-    const files = options.mode === 'replace' ? {} : { ...state.workspace.files };
-    const order = options.mode === 'replace' ? [] : [...state.workspace.fileOrder];
+    const record: ProjectAssetRecord = {
+      ...existing,
+      mimeType: spec?.mimeType ?? existing.mimeType,
+      byteSize: file.size,
+      revision: existing.revision + 1,
+      updatedAt: now,
+      blob: file,
+    };
+    await saveAssetRecord(record);
+    runtimeAssetRegistry.invalidateAsset(existing.projectId, existing.id);
+    const nextAssets = { ...state.assets, [assetId]: stripAssetBlob(record) };
+    set({
+      ...present(state.workspace, nextAssets),
+      activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+    });
+    await get().saveNow();
+    return nextAssets[assetId];
+  },
+
+  renameAsset: async (assetId, path) => {
+    const state = get();
+    const existing = state.assets[assetId];
+    if (!existing) throw new ProjectPathError('That asset no longer exists.');
+    const normalized = normalizeProjectPath(path);
+    const spec = classifyProjectAsset(normalized);
+    if (!spec) {
+      throw new ProjectPathError(
+        `Unsupported asset extension: ${projectExtension(normalized) || 'none'}.`,
+      );
+    }
+    if (spec.category !== existing.category) {
+      throw new ProjectPathError('Cannot change asset category during rename.');
+    }
+    if (normalized === existing.path) return existing;
+    if (pathExists(state.workspace, normalized, state.assets)) {
+      throw new ProjectPathError('A file or asset with that path already exists.');
+    }
+    const blob = await getAssetBlob(assetId);
+    if (!blob) throw new Error('Asset data could not be loaded.');
+    const now = Date.now();
+    const record: ProjectAssetRecord = {
+      ...existing,
+      name: projectBasename(normalized),
+      path: normalized,
+      mimeType: spec.mimeType,
+      revision: existing.revision + 1,
+      updatedAt: now,
+      blob,
+    };
+    await saveAssetRecord(record);
+    runtimeAssetRegistry.invalidateAsset(existing.projectId, existing.id);
+    const nextAssets = { ...state.assets, [assetId]: stripAssetBlob(record) };
+    set({
+      ...present(state.workspace, nextAssets),
+      activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+    });
+    await get().saveNow();
+    return nextAssets[assetId];
+  },
+
+  deleteAsset: async (assetId) => {
+    const state = get();
+    const existing = state.assets[assetId];
+    if (!existing) return false;
+    await deleteAssetRecord(assetId);
+    runtimeAssetRegistry.invalidateAsset(existing.projectId, assetId);
+    const nextAssets = { ...state.assets };
+    delete nextAssets[assetId];
+    set({
+      ...present(state.workspace, nextAssets),
+      activeProject: syncActiveProjectMeta(state.activeProject, state.workspace, nextAssets),
+    });
+    await get().saveNow();
+    return true;
+  },
+
+  mergeProject: (candidates, options = { conflict: 'skip' }) =>
+    get().applyImport(candidates, { ...options, mode: 'merge' }) as ImportApplyResult,
+
+  replaceProject: (candidates, options = { conflict: 'overwrite' }) =>
+    get().applyImport(candidates, { ...options, mode: 'replace' }) as ImportApplyResult,
+
+  applyImport: (candidates, options, assetCandidates = []) => {
+    const state = get();
+
+    if (options.mode === 'new-project') {
+      return (async () => {
+        await flushPendingAutosave(state.workspace.id);
+        const now = Date.now();
+        const projectId = createId('proj');
+        const projectName = options.projectName?.trim() || 'Imported Project';
+        const files: Record<string, ProjectFile> = {};
+        const order: string[] = [];
+        const byPath = new Map<string, ProjectFile>();
+        let added = 0;
+        let skipped = 0;
+
+        for (const candidate of candidates) {
+          let normalized: string;
+          let language = candidate.language;
+          try {
+            normalized = normalizeProjectPath(candidate.path);
+            language = classifyProjectLanguage(normalized) ?? language;
+          } catch {
+            skipped += 1;
+            continue;
+          }
+          if (byPath.has(normalized)) {
+            skipped += 1;
+            continue;
+          }
+          const file = createProjectFile(normalized, candidate.content, language, now);
+          files[file.id] = file;
+          order.push(file.id);
+          byPath.set(file.path, file);
+          added += 1;
+        }
+
+        const assetRecords: ProjectAssetRecord[] = [];
+        const assetMap: Record<string, ProjectAssetMeta> = {};
+        const seenAssetPaths = new Set<string>();
+        for (const asset of assetCandidates) {
+          let normalized: string;
+          try {
+            normalized = normalizeProjectPath(asset.path);
+          } catch {
+            skipped += 1;
+            continue;
+          }
+          if (byPath.has(normalized) || seenAssetPaths.has(normalized)) {
+            skipped += 1;
+            continue;
+          }
+          seenAssetPaths.add(normalized);
+          const id = createId('asset');
+          const rec: ProjectAssetRecord = {
+            id,
+            projectId,
+            name: projectBasename(normalized),
+            path: normalized,
+            category: asset.category,
+            mimeType: asset.mimeType,
+            byteSize: asset.byteSize,
+            revision: 1,
+            createdAt: now,
+            updatedAt: now,
+            blob: asset.blob,
+          };
+          assetRecords.push(rec);
+          assetMap[id] = stripAssetBlob(rec);
+          added += 1;
+        }
+
+        const ordered = order.map((id) => files[id]).filter(Boolean);
+        let entryFileId: string | null = null;
+        if (options.entryPath) {
+          entryFileId =
+            ordered.find((f) => f.path === options.entryPath && f.language === 'html')?.id ?? null;
+        }
+        if (!entryFileId) entryFileId = chooseEntryFileId(ordered);
+        const activeFileId = entryFileId ?? order[0] ?? null;
+
+        const workspace = repairWorkspace({
+          id: projectId,
+          schemaVersion: CURRENT_SCHEMA_VERSION,
+          files,
+          fileOrder: order,
+          activeFileId,
+          entryFileId,
+          activeWebsitePageId: entryFileId,
+          updatedAt: now,
+        });
+
+        const assetMetas = Object.values(assetMap);
+        const project: ProjectRecord = {
+          id: projectId,
+          name: projectName,
+          createdAt: now,
+          updatedAt: now,
+          lastOpenedAt: now,
+          fileCount: workspace.fileOrder.length,
+          assetCount: assetMetas.length,
+          estimatedByteSize:
+            estimateWorkspaceSourceBytes(workspace) + estimateAssetsBytes(assetMetas),
+          schemaVersion: CURRENT_SCHEMA_VERSION,
+        };
+
+        deletedProjectIds.delete(projectId);
+        if (state.activeProject) {
+          runtimeAssetRegistry.cleanupProject(state.activeProject.id);
+        }
+
+        try {
+          await saveProjectAssetRecords(assetRecords);
+          const savedProject = await saveProject(project, workspace, assetMetas, {
+            updateLastOpened: true,
+          });
+          setActiveProjectIdPref(savedProject.id);
+          const projects = await listProjects();
+          set({
+            activeProject: savedProject,
+            projects,
+            ...present(workspace, assetMap),
+            ...initialNavState(workspace),
+            persistenceEnabled: true,
+            saveStatus: 'saved',
+            saveError: null,
+            saveErrorKind: null,
+            lastSavedAt: savedProject.updatedAt,
+          });
+        } catch (error) {
+          set({
+            activeProject: project,
+            ...present(workspace, assetMap),
+            ...initialNavState(workspace),
+            saveStatus: 'error',
+            saveError: describeStorageError(error),
+            saveErrorKind: classifyStorageError(error),
+          });
+        }
+
+        return { added, updated: 0, skipped, renamed: 0 };
+      })();
+    }
+
+    // Synchronous merge / replace into active project (keeps backwards-compatible sync return for text tests).
+    const now = Date.now();
+    const isReplace = options.mode === 'replace';
+    const targetProjectId = state.workspace.id || WORKSPACE_RECORD_ID;
+    const files = isReplace ? {} : { ...state.workspace.files };
+    const order = isReplace ? [] : [...state.workspace.fileOrder];
+    const nextAssets: Record<string, ProjectAssetMeta> = isReplace ? {} : { ...state.assets };
+
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+    let renamed = 0;
 
     const byPath = new Map<string, ProjectFile>();
     for (const file of Object.values(files)) byPath.set(file.path, file);
@@ -413,7 +1215,11 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
           continue;
         }
         if (decision === 'rename') {
-          const uniquePath = uniqueProjectPath({ ...state.workspace, files, fileOrder: order }, normalized);
+          const uniquePath = uniqueProjectPath(
+            { ...state.workspace, files, fileOrder: order },
+            normalized,
+            nextAssets,
+          );
           const file = createProjectFile(uniquePath, candidate.content, language, now);
           files[file.id] = file;
           order.push(file.id);
@@ -439,7 +1245,87 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       added += 1;
     }
 
-    if (byPath.size === 0 && options.mode !== 'replace') {
+    const assetRecordsToWrite: ProjectAssetRecord[] = [];
+    for (const asset of assetCandidates) {
+      let normalized: string;
+      try {
+        normalized = normalizeProjectPath(asset.path);
+      } catch {
+        skipped += 1;
+        continue;
+      }
+      if (byPath.has(normalized)) {
+        skipped += 1;
+        continue;
+      }
+      const existingAsset = Object.values(nextAssets).find((a) => a.path === normalized);
+      if (existingAsset) {
+        const decision = options.conflictDecisions?.[normalized] ?? options.conflict;
+        if (decision === 'skip') {
+          skipped += 1;
+          continue;
+        }
+        if (decision === 'rename') {
+          const uniquePath = uniqueProjectPath(
+            { ...state.workspace, files, fileOrder: order },
+            normalized,
+            nextAssets,
+          );
+          const id = createId('asset');
+          const rec: ProjectAssetRecord = {
+            id,
+            projectId: targetProjectId,
+            name: projectBasename(uniquePath),
+            path: uniquePath,
+            category: asset.category,
+            mimeType: asset.mimeType,
+            byteSize: asset.byteSize,
+            revision: 1,
+            createdAt: now,
+            updatedAt: now,
+            blob: asset.blob,
+          };
+          nextAssets[id] = stripAssetBlob(rec);
+          assetRecordsToWrite.push(rec);
+          renamed += 1;
+          added += 1;
+          continue;
+        }
+        const rec: ProjectAssetRecord = {
+          ...existingAsset,
+          category: asset.category,
+          mimeType: asset.mimeType,
+          byteSize: asset.byteSize,
+          revision: existingAsset.revision + 1,
+          updatedAt: now,
+          blob: asset.blob,
+        };
+        nextAssets[existingAsset.id] = stripAssetBlob(rec);
+        assetRecordsToWrite.push(rec);
+        runtimeAssetRegistry.invalidateAsset(targetProjectId, existingAsset.id);
+        updated += 1;
+        continue;
+      }
+      const id = createId('asset');
+      const rec: ProjectAssetRecord = {
+        id,
+        projectId: targetProjectId,
+        name: projectBasename(normalized),
+        path: normalized,
+        category: asset.category,
+        mimeType: asset.mimeType,
+        byteSize: asset.byteSize,
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+        blob: asset.blob,
+      };
+      nextAssets[id] = stripAssetBlob(rec);
+      assetRecordsToWrite.push(rec);
+      added += 1;
+    }
+
+    if (byPath.size === 0 && Object.keys(nextAssets).length === 0 && !isReplace) {
       return { added, updated, skipped, renamed };
     }
 
@@ -478,6 +1364,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
 
     const workspace = repairWorkspace({
       ...state.workspace,
+      id: targetProjectId,
       files,
       fileOrder: order,
       activeFileId,
@@ -485,37 +1372,321 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       activeWebsitePageId: entryFileId,
       updatedAt: now,
     });
-    set(present(workspace));
+
+    if (isReplace) {
+      runtimeAssetRegistry.cleanupProject(targetProjectId);
+      void replaceProjectAssets(targetProjectId, assetRecordsToWrite);
+    } else if (assetRecordsToWrite.length > 0) {
+      void saveProjectAssetRecords(assetRecordsToWrite);
+    }
+
+    const activeProject =
+      state.activeProject ?? createStarterProjectRecord(workspace, options.projectName || 'Saved Project');
+
+    set({
+      ...present(workspace, nextAssets),
+      ...initialNavState(workspace),
+      activeProject: syncActiveProjectMeta(activeProject, workspace, nextAssets),
+    });
     return { added, updated, skipped, renamed };
   },
 
+  createNewProject: async ({ name, template }) => {
+    const state = get();
+    if (state.activeProject) {
+      const saved = await flushPendingAutosave(state.activeProject.id);
+      if (!saved && state.persistenceEnabled) {
+        return {
+          ok: false,
+          error: state.saveError ?? 'Could not save the current project before switching.',
+        };
+      }
+    }
+
+    const now = Date.now();
+    const projectId = createId('proj');
+    const trimmedName = name.trim() || 'Untitled Project';
+    const workspace =
+      template === 'blank'
+        ? createEmptyWorkspace(now, projectId)
+        : createDefaultWorkspace(now, projectId);
+    const project: ProjectRecord = {
+      id: projectId,
+      name: trimmedName,
+      createdAt: now,
+      updatedAt: now,
+      lastOpenedAt: now,
+      fileCount: workspace.fileOrder.length,
+      assetCount: 0,
+      estimatedByteSize: estimateWorkspaceSourceBytes(workspace),
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+    };
+
+    deletedProjectIds.delete(projectId);
+    if (state.activeProject) {
+      runtimeAssetRegistry.cleanupProject(state.activeProject.id);
+    }
+
+    try {
+      const saved = await saveProject(project, workspace, [], { updateLastOpened: true });
+      setActiveProjectIdPref(saved.id);
+      const projects = await listProjects();
+      set({
+        activeProject: saved,
+        projects,
+        ...present(workspace, {}),
+        ...initialNavState(workspace),
+        persistenceEnabled: true,
+        saveStatus: 'saved',
+        saveError: null,
+        saveErrorKind: null,
+        lastSavedAt: saved.updatedAt,
+      });
+      return { ok: true };
+    } catch (error) {
+      const message = describeStorageError(error);
+      return { ok: false, error: message };
+    }
+  },
+
+  openProject: async (projectId) => {
+    const state = get();
+    if (state.activeProject && state.activeProject.id === projectId) {
+      return { ok: true };
+    }
+    if (state.activeProject) {
+      const saved = await flushPendingAutosave(state.activeProject.id);
+      if (!saved && state.persistenceEnabled) {
+        return {
+          ok: false,
+          error: state.saveError ?? 'Could not save the current project before switching.',
+        };
+      }
+    }
+
+    const result = await loadProject(projectId);
+    if (result.status !== 'found') {
+      return {
+        ok: false,
+        error: result.status === 'empty' ? 'Project not found.' : result.message,
+      };
+    }
+
+    if (state.activeProject) {
+      runtimeAssetRegistry.cleanupProject(state.activeProject.id);
+    }
+    deletedProjectIds.delete(result.project.id);
+    const assetsMap = assetsToMap(result.assets);
+    const repaired = repairWorkspace(result.workspace);
+    const projects = await listProjects();
+
+    set({
+      activeProject: result.project,
+      projects,
+      ...present(repaired, assetsMap),
+      ...initialNavState(repaired),
+      persistenceEnabled: true,
+      saveStatus: 'saved',
+      saveError: null,
+      saveErrorKind: null,
+      lastSavedAt: result.project.updatedAt,
+    });
+    return { ok: true };
+  },
+
+  renameProject: async (projectId, name) => {
+    const updated = await renameProjectRecord(projectId, name);
+    if (!updated) return false;
+    const state = get();
+    const projects = await listProjects();
+    set({
+      projects,
+      activeProject:
+        state.activeProject?.id === projectId
+          ? { ...state.activeProject, name: updated.name, updatedAt: updated.updatedAt }
+          : state.activeProject,
+    });
+    return true;
+  },
+
+  duplicateProject: async (projectId, name) => {
+    const state = get();
+    if (state.activeProject?.id === projectId) {
+      await flushPendingAutosave(projectId);
+    }
+    const result = await duplicateProjectRecord(projectId, name);
+    if (!result) return null;
+    const projects = await listProjects();
+    set({ projects });
+    return result.project;
+  },
+
+  deleteProject: async (projectId) => {
+    deletedProjectIds.add(projectId);
+    cancelPendingAutosave(projectId);
+    runtimeAssetRegistry.cleanupProject(projectId);
+    await deleteProjectRecord(projectId);
+
+    const state = get();
+    const projects = await listProjects();
+    if (state.activeProject?.id !== projectId) {
+      set({ projects });
+      return true;
+    }
+
+    // Active project was deleted: open next available saved project or show neutral empty state.
+    if (projects.length > 0) {
+      const next = projects[0];
+      const loaded = await loadProject(next.id);
+      if (loaded.status === 'found') {
+        deletedProjectIds.delete(loaded.project.id);
+        const assetsMap = assetsToMap(loaded.assets);
+        const repaired = repairWorkspace(loaded.workspace);
+        set({
+          activeProject: loaded.project,
+          projects: await listProjects(),
+          ...present(repaired, assetsMap),
+          ...initialNavState(repaired),
+          saveStatus: 'saved',
+          saveError: null,
+          saveErrorKind: null,
+          lastSavedAt: loaded.project.updatedAt,
+        });
+        return true;
+      }
+    }
+
+    const empty = createEmptyWorkspace(Date.now(), '');
+    setActiveProjectIdPref(null);
+    markInitializedProjectsPref();
+    set({
+      activeProject: null,
+      projects,
+      ...present(empty, {}),
+      ...initialNavState(empty),
+      saveStatus: 'idle',
+      saveError: null,
+      saveErrorKind: null,
+      lastSavedAt: null,
+    });
+    return true;
+  },
+
+  deleteAllProjects: async () => {
+    const state = get();
+    for (const p of state.projects) {
+      deletedProjectIds.add(p.id);
+    }
+    if (state.activeProject) {
+      deletedProjectIds.add(state.activeProject.id);
+    }
+    cancelPendingAutosave();
+    runtimeAssetRegistry.disposeAll();
+    await deleteAllProjectRecords();
+
+    const empty = createEmptyWorkspace(Date.now(), '');
+    set({
+      activeProject: null,
+      projects: [],
+      ...present(empty, {}),
+      ...initialNavState(empty),
+      saveStatus: 'idle',
+      saveError: null,
+      saveErrorKind: null,
+      lastSavedAt: null,
+    });
+    return true;
+  },
+
   setWorkspace: (workspace) => {
-    set(present(repairWorkspace(cloneWorkspace(workspace))));
+    const state = get();
+    const repaired = repairWorkspace(cloneWorkspace(workspace));
+    set({
+      ...present(repaired, state.assets),
+      ...initialNavState(repaired),
+      activeProject: syncActiveProjectMeta(state.activeProject, repaired, state.assets),
+    });
   },
 
   resetWorkspace: async () => {
     const state = get();
+    const projectId = state.activeProject?.id ?? state.workspace.id ?? WORKSPACE_RECORD_ID;
+    deletedProjectIds.delete(projectId);
+    runtimeAssetRegistry.cleanupProject(projectId);
+    await replaceProjectAssets(projectId, []);
+    const fresh = createDefaultWorkspace(Date.now(), projectId);
+    const nextProject = state.activeProject
+      ? syncActiveProjectMeta(state.activeProject, fresh, {})
+      : createStarterProjectRecord(fresh);
     set({
-      ...present(createDefaultWorkspace()),
+      activeProject: nextProject,
+      ...present(fresh, {}),
+      ...initialNavState(fresh),
       saveStatus: state.persistenceEnabled ? 'saving' : state.saveStatus,
     });
-    await get().saveNow({ explicit: true });
+    await get().saveNow({ explicit: true, projectId });
   },
 
   saveNow: async (options) => {
-    const { workspace, persistenceEnabled } = get();
-    if (!persistenceEnabled && !options?.explicit) {
+    const state = get();
+    const targetProjectId = options?.projectId ?? state.workspace.id;
+    if (!targetProjectId || !state.activeProject) return false;
+    if (deletedProjectIds.has(targetProjectId)) return false;
+    if (state.workspace.id !== targetProjectId) return false;
+    if (!state.persistenceEnabled && !options?.explicit) {
       return false;
     }
-    set({ saveStatus: 'saving', saveError: null });
+
+    const token = (inFlightSaves.get(targetProjectId) ?? 0) + 1;
+    inFlightSaves.set(targetProjectId, token);
+
+    const workspaceSnapshot = cloneWorkspace(state.workspace);
+    const projectSnapshot = { ...state.activeProject };
+    const assetMetas = Object.values(state.assets);
+
+    set({ saveStatus: 'saving', saveError: null, saveErrorKind: null });
+
     try {
-      const savedAt = await saveWorkspace(workspace);
-      set({ saveStatus: 'saved', lastSavedAt: savedAt, persistenceEnabled: true, saveError: null });
+      const savedProject = await saveProject(projectSnapshot, workspaceSnapshot, assetMetas, {
+        updateLastOpened: false,
+      });
+
+      // Verify project was not deleted or switched while save was in flight.
+      const latest = get();
+      if (
+        deletedProjectIds.has(targetProjectId) ||
+        latest.workspace.id !== targetProjectId ||
+        inFlightSaves.get(targetProjectId) !== token
+      ) {
+        return true;
+      }
+
+      const projects = await listProjects();
+      const postCheck = get();
+      if (deletedProjectIds.has(targetProjectId) || postCheck.workspace.id !== targetProjectId) {
+        return true;
+      }
+
+      set({
+        activeProject: savedProject,
+        projects,
+        saveStatus: 'saved',
+        lastSavedAt: savedProject.updatedAt,
+        persistenceEnabled: true,
+        saveError: null,
+        saveErrorKind: null,
+      });
       return true;
     } catch (error) {
+      const latest = get();
+      if (deletedProjectIds.has(targetProjectId) || latest.workspace.id !== targetProjectId) {
+        return false;
+      }
+      const kind = classifyStorageError(error);
       set({
-        saveStatus: 'error',
+        saveStatus: kind === 'security' || kind === 'unavailable' ? 'unavailable' : 'error',
         saveError: describeStorageError(error),
+        saveErrorKind: kind,
       });
       return false;
     }

@@ -1,18 +1,74 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from '@/app/App';
 import '@/styles/tokens.css';
 import '@/styles/dark-theme.css';
 import '@/styles/light-theme.css';
 import '@/styles/global.css';
 
-const container = document.getElementById('root');
-if (!container) {
-  throw new Error('Root element not found.');
+export const PREVIEW_FRAME_NAME = '__cc_preview_frame__';
+
+function isRunningInsideOwnPreview(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      window.parent !== window &&
+      (window.name === PREVIEW_FRAME_NAME ||
+        (window.origin === 'null' &&
+          Boolean(
+            document
+              .querySelector('meta[name="description"]')
+              ?.getAttribute('content')
+              ?.includes('Code Compiler'),
+          )))
+    );
+  } catch {
+    return false;
+  }
 }
 
-createRoot(container).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+async function bootstrap(): Promise<void> {
+  if (isRunningInsideOwnPreview()) {
+    try {
+      window.parent.postMessage(
+        {
+          __codeCompilerHostFallback: 1,
+          url: window.location.href,
+        },
+        '*',
+      );
+    } catch {
+      // Ignore postMessage failures inside blocked preview contexts.
+    }
+
+    const container = document.getElementById('root');
+    if (container) {
+      const box = document.createElement('div');
+      box.style.cssText =
+        'font-family:system-ui,sans-serif;padding:24px;color:#d5d5d5;background:#18191a;min-height:100vh;box-sizing:border-box;';
+      const title = document.createElement('h1');
+      title.style.cssText = 'font-size:15px;margin:0 0 8px;';
+      title.textContent = 'Preview navigation blocked';
+      const msg = document.createElement('p');
+      msg.style.cssText = 'font-size:13px;color:#a5a5a5;margin:0;';
+      msg.textContent =
+        'A navigation request attempted to leave the virtual project preview. Restoring the project page.';
+      box.append(title, msg);
+      container.replaceChildren(box);
+    }
+    return;
+  }
+
+  const { App } = await import('@/app/App');
+  const container = document.getElementById('root');
+  if (!container) {
+    throw new Error('Root element not found.');
+  }
+
+  createRoot(container).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+}
+
+void bootstrap();

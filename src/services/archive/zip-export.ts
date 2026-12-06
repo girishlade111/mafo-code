@@ -1,11 +1,12 @@
 import JSZip from 'jszip';
-import type { ProjectWorkspace } from '@/types';
+import type { ProjectAssetMeta, ProjectWorkspace } from '@/types';
 import {
   isLegacyThreeFileWorkspace,
   LEGACY_FILE_IDS,
   orderedProjectFiles,
 } from '@/services/project/virtual-filesystem';
 import { buildExportHtml } from '@/services/runtime/document-builder';
+import { getAssetBlob } from '@/services/storage/asset-repository';
 
 function hasLocalStyleLink(html: string): boolean {
   return /<link\b[^>]*rel\s*=\s*(?:"[^"]*\bstylesheet\b[^"]*"|'[^']*\bstylesheet\b[^']*')[^>]*>/i.test(
@@ -40,18 +41,37 @@ export function buildExportFiles(workspace: ProjectWorkspace): Record<string, st
   return files;
 }
 
-export function createArchiveName(now = new Date()): string {
+export function createArchiveName(projectName?: string, now = new Date()): string {
+  const sanitized = [...(projectName ?? '').trim()]
+    .map((ch) => (ch.charCodeAt(0) <= 0x1f ? '-' : ch))
+    .join('')
+    .replace(/[<>:"/\\|?*]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  if (sanitized) {
+    return `${sanitized}.zip`;
+  }
   const pad = (value: number) => String(value).padStart(2, '0');
   return `code-compiler-project-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(
     now.getDate(),
   )}-${pad(now.getHours())}${pad(now.getMinutes())}.zip`;
 }
 
-export async function createProjectZip(workspace: ProjectWorkspace): Promise<Blob> {
+export async function createProjectZip(
+  workspace: ProjectWorkspace,
+  assets: ProjectAssetMeta[] = [],
+  resolveBlob: (assetId: string) => Promise<Blob | null> = getAssetBlob,
+): Promise<Blob> {
   const zip = new JSZip();
   const files = buildExportFiles(workspace);
   for (const [path, content] of Object.entries(files)) {
     zip.file(path, content);
+  }
+  for (const asset of assets) {
+    const blob = await resolveBlob(asset.id);
+    if (!blob) continue;
+    const buffer = await blob.arrayBuffer();
+    zip.file(asset.path, buffer, { binary: true });
   }
   return zip.generateAsync({
     type: 'blob',
@@ -76,9 +96,13 @@ export function downloadBlob(blob: Blob, filename: string): void {
   }
 }
 
-export async function exportProjectZip(workspace: ProjectWorkspace): Promise<string> {
-  const blob = await createProjectZip(workspace);
-  const filename = createArchiveName();
+export async function exportProjectZip(
+  workspace: ProjectWorkspace,
+  assets: ProjectAssetMeta[] = [],
+  projectName?: string,
+): Promise<string> {
+  const blob = await createProjectZip(workspace, assets);
+  const filename = createArchiveName(projectName);
   downloadBlob(blob, filename);
   return filename;
 }

@@ -66,7 +66,14 @@ function buildTabLabels(files: ProjectFile[]): Map<string, { label: string; disa
   return labels;
 }
 
-export function EditorPane() {
+export function EditorPane({
+  onNewProject,
+  onOpenImport,
+}: {
+  onNewProject?: () => void;
+  onOpenImport?: () => void;
+} = {}) {
+  const activeProject = useWorkspaceStore((state) => state.activeProject);
   const workspace = useWorkspaceStore((state) => state.workspace);
   const setFileContent = useWorkspaceStore((state) => state.setFileContent);
   const createFile = useWorkspaceStore((state) => state.createFile);
@@ -571,7 +578,36 @@ export function EditorPane() {
       ) : null}
 
       <div className="editor-surface">
-        {!activeFile ? (
+        {!activeProject ? (
+          <div className="editor-empty" role="region" aria-label="No active project">
+            <FilePlus2 size={22} strokeWidth={1.5} aria-hidden="true" />
+            <div className="editor-empty__title">No active project</div>
+            <p className="editor-empty__description">
+              Create a new project or import an existing website folder or ZIP archive.
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+              {onNewProject ? (
+                <button
+                  type="button"
+                  className="ui-button ui-button--bordered"
+                  onClick={onNewProject}
+                >
+                  <Plus size={13} strokeWidth={1.9} />
+                  New project
+                </button>
+              ) : null}
+              {onOpenImport ? (
+                <button
+                  type="button"
+                  className="ui-button ui-button--bordered"
+                  onClick={onOpenImport}
+                >
+                  Import project
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : !activeFile ? (
           <div className="editor-empty" role="region" aria-label="Empty workspace">
             <FilePlus2 size={22} strokeWidth={1.5} aria-hidden="true" />
             <div className="editor-empty__title">Workspace has no files</div>
@@ -607,6 +643,7 @@ export function EditorPane() {
           />
         ) : (
           <MonacoEditor
+            projectId={workspace.id}
             files={files}
             activeFileId={activeFile.id}
             theme={theme}

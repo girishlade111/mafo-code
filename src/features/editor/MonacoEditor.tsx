@@ -11,6 +11,7 @@ import { LANGUAGE_LABEL, MONACO_LANGUAGE } from '@/services/project/project-type
 import { configureMonaco, monaco, MONACO_THEME } from './monaco-setup';
 
 interface MonacoEditorProps {
+  projectId: string;
   files: ProjectFile[];
   activeFileId: string;
   theme: ThemeName;
@@ -34,8 +35,9 @@ function encodeProjectPath(path: string): string {
     .join('/');
 }
 
-function modelUri(path: string): string {
-  return `file:///project/${encodeProjectPath(path)}`;
+function modelUri(projectId: string, path: string): string {
+  const ns = encodeURIComponent(projectId || 'default');
+  return `file:///project/${ns}/${encodeProjectPath(path)}`;
 }
 
 function markerSeverityToProblem(severity: number): Problem['severity'] {
@@ -75,8 +77,8 @@ function findFileId(models: ModelRegistry, model: monaco.editor.ITextModel): str
   return null;
 }
 
-function createOrReuseModel(file: ProjectFile): monaco.editor.ITextModel {
-  const uri = monaco.Uri.parse(modelUri(file.path));
+function createOrReuseModel(projectId: string, file: ProjectFile): monaco.editor.ITextModel {
+  const uri = monaco.Uri.parse(modelUri(projectId, file.path));
   const existing = monaco.editor.getModel(uri);
   if (existing && !existing.isDisposed()) {
     if (existing.getValue() !== file.content) {
@@ -88,6 +90,7 @@ function createOrReuseModel(file: ProjectFile): monaco.editor.ITextModel {
 }
 
 export function MonacoEditor({
+  projectId,
   files,
   activeFileId,
   theme,
@@ -102,6 +105,7 @@ export function MonacoEditor({
   const modelsRef = useRef<ModelRegistry | null>(null);
   const viewStatesRef = useRef<ViewStateRegistry>(new Map());
   const currentModelFileIdRef = useRef<string | null>(null);
+  const currentProjectIdRef = useRef<string>(projectId);
   const suppressChangeRef = useRef(false);
   const filesRef = useRef<ProjectFile[]>(files);
   const onChangeRef = useRef(onChange);
@@ -121,10 +125,11 @@ export function MonacoEditor({
     const models: ModelRegistry = new Map();
     const viewStates = viewStatesRef.current;
     modelsRef.current = models;
+    currentProjectIdRef.current = projectId;
 
     const initialFile =
       filesRef.current.find((file) => file.id === activeFileId) ?? filesRef.current[0] ?? null;
-    const initialModel = initialFile ? createOrReuseModel(initialFile) : null;
+    const initialModel = initialFile ? createOrReuseModel(projectId, initialFile) : null;
     if (initialFile && initialModel) {
       models.set(initialFile.id, initialModel);
       currentModelFileIdRef.current = initialFile.id;
@@ -207,11 +212,22 @@ export function MonacoEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Reconcile lazy Monaco models whenever files change or the active file switches.
+  // Reconcile lazy Monaco models whenever project, files, or active file changes.
   useEffect(() => {
     const registry = modelsRef.current;
     const editor = editorRef.current;
     if (!registry || !editor) return;
+
+    if (currentProjectIdRef.current !== projectId) {
+      editor.setModel(null);
+      currentModelFileIdRef.current = null;
+      viewStatesRef.current.clear();
+      for (const model of registry.values()) {
+        if (!model.isDisposed()) model.dispose();
+      }
+      registry.clear();
+      currentProjectIdRef.current = projectId;
+    }
 
     const currentIds = new Set(files.map((file) => file.id));
 
@@ -229,19 +245,19 @@ export function MonacoEditor({
       const existing = registry.get(file.id);
       if (!existing) {
         if (file.id === activeFileId) {
-          registry.set(file.id, createOrReuseModel(file));
+          registry.set(file.id, createOrReuseModel(projectId, file));
         }
         continue;
       }
 
-      const expected = monaco.Uri.parse(modelUri(file.path)).toString();
+      const expected = monaco.Uri.parse(modelUri(projectId, file.path)).toString();
       if (existing.uri.toString() !== expected) {
         const wasActive = editor.getModel() === existing;
         const savedViewState = wasActive ? editor.saveViewState() : viewStatesRef.current.get(file.id) ?? null;
         if (wasActive) editor.setModel(null);
         registry.delete(file.id);
         if (!existing.isDisposed()) existing.dispose();
-        const created = createOrReuseModel(file);
+        const created = createOrReuseModel(projectId, file);
         registry.set(file.id, created);
         if (savedViewState) viewStatesRef.current.set(file.id, savedViewState);
         if (wasActive) {
@@ -264,7 +280,7 @@ export function MonacoEditor({
 
     const activeFile = files.find((file) => file.id === activeFileId) ?? null;
     if (activeFile && !registry.has(activeFile.id)) {
-      registry.set(activeFile.id, createOrReuseModel(activeFile));
+      registry.set(activeFile.id, createOrReuseModel(projectId, activeFile));
     }
 
     const nextModel = activeFile ? registry.get(activeFile.id) ?? null : null;
@@ -288,7 +304,7 @@ export function MonacoEditor({
     }
 
     onProblemsRef.current(collectProblems(registry, files));
-  }, [files, activeFileId]);
+  }, [projectId, files, activeFileId]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -322,7 +338,7 @@ export function MonacoEditor({
 
     let model = models.get(targetFile.id);
     if (!model) {
-      model = createOrReuseModel(targetFile);
+      model = createOrReuseModel(currentProjectIdRef.current, targetFile);
       models.set(targetFile.id, model);
     }
 

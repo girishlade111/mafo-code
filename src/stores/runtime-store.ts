@@ -9,6 +9,7 @@ interface RuntimeState {
   logs: LogEntry[];
   restartNonce: number;
   lastError: string | null;
+  lastWarning: string | null;
   setStatus: (status: PreviewStatus) => void;
   setRevision: (revision: number) => void;
   beginRun: (revision: number, options: { preserveLogs: boolean }) => void;
@@ -17,6 +18,7 @@ interface RuntimeState {
   clearLogs: () => void;
   requestRestart: () => void;
   setLastError: (message: string | null) => void;
+  setLastWarning: (message: string | null) => void;
 }
 
 function systemEntry(message: string, level: LogLevel = 'system'): LogEntry {
@@ -35,6 +37,7 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
   logs: [],
   restartNonce: 0,
   lastError: null,
+  lastWarning: null,
 
   setStatus: (status) => set({ status }),
   setRevision: (revision) => set({ revision }),
@@ -44,7 +47,13 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
       const logs = options.preserveLogs
         ? [...state.logs, systemEntry(`Preview reloaded (revision ${revision}).`)]
         : [systemEntry('Preview started.')];
-      return { revision, logs: logs.slice(-MAX_LOG_ENTRIES), status: 'updating' };
+      return {
+        revision,
+        logs: logs.slice(-MAX_LOG_ENTRIES),
+        status: 'updating',
+        lastError: null,
+        lastWarning: null,
+      };
     }),
 
   addLog: (entry) =>
@@ -62,4 +71,5 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
   requestRestart: () => set((state) => ({ restartNonce: state.restartNonce + 1 })),
 
   setLastError: (lastError) => set({ lastError }),
+  setLastWarning: (lastWarning) => set({ lastWarning }),
 }));

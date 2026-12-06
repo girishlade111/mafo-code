@@ -2,6 +2,8 @@ export type ThemeName = 'dark' | 'light';
 
 export type ProjectLanguage = 'html' | 'css' | 'javascript' | 'json' | 'markdown';
 
+export type AssetCategory = 'image' | 'svg' | 'font' | 'video' | 'audio';
+
 export interface ProjectFile {
   id: string;
   name: string;
@@ -11,6 +13,35 @@ export interface ProjectFile {
   revision: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface ProjectAssetMeta {
+  id: string;
+  projectId: string;
+  name: string;
+  path: string;
+  category: AssetCategory;
+  mimeType: string;
+  byteSize: number;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProjectAssetRecord extends ProjectAssetMeta {
+  blob: Blob;
+}
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  lastOpenedAt: number;
+  fileCount: number;
+  assetCount: number;
+  estimatedByteSize: number;
+  schemaVersion: number;
 }
 
 export interface ProjectWorkspace {
@@ -25,8 +56,7 @@ export interface ProjectWorkspace {
 }
 
 /**
- * Derived preview inputs. The workspace is the source of truth; this shape is
- * produced by the preview adapter so the sandbox runtime stays single-page.
+ * Derived preview inputs for legacy compatibility and single-file diffing.
  */
 export interface SourceFiles {
   html: string;
@@ -50,6 +80,15 @@ export interface WorkspaceRecord {
 }
 
 export type SaveStatus = 'loading' | 'saved' | 'saving' | 'error' | 'unavailable' | 'idle';
+
+export type StorageErrorKind = 'quota' | 'security' | 'version' | 'unavailable' | 'unknown';
+
+export interface StorageEstimateInfo {
+  supported: boolean;
+  usage: number | null;
+  quota: number | null;
+  persisted: boolean | null;
+}
 
 export type ProblemSeverity = 'error' | 'warning' | 'info';
 
@@ -88,7 +127,25 @@ export interface LogEntry {
   stack?: string;
 }
 
-export type PreviewStatus = 'starting' | 'live' | 'updating' | 'paused' | 'error';
+export type PreviewStatus =
+  | 'starting'
+  | 'live'
+  | 'updating'
+  | 'paused'
+  | 'error'
+  | 'warning'
+  | 'missing-page';
+
+export type PreviewViewportMode = 'fixed' | 'fill';
+
+export interface VirtualNavigationEntry {
+  fileId: string | null;
+  path: string;
+  query: string;
+  hash: string;
+  missingRequestedPath?: string;
+  fromPath?: string;
+}
 
 export type DeviceKind = 'desktop' | 'tablet' | 'mobile' | 'custom';
 
@@ -144,15 +201,27 @@ export interface ImportCandidate {
   origin?: 'file' | 'folder' | 'zip';
 }
 
+export interface ImportAssetCandidate {
+  path: string;
+  name: string;
+  category: AssetCategory;
+  mimeType: string;
+  byteSize: number;
+  blob: Blob;
+  origin?: 'file' | 'folder' | 'zip';
+}
+
 export interface ImportResult {
   files: ImportCandidate[];
+  assets: ImportAssetCandidate[];
   suggestedEntry: string | null;
   warnings: string[];
   ignoredCount: number;
   archiveName: string;
+  proposedProjectName: string;
 }
 
-export type ImportMode = 'merge' | 'replace';
+export type ImportMode = 'merge' | 'replace' | 'new-project';
 
 export type ImportConflict = 'skip' | 'overwrite' | 'rename';
 
@@ -161,6 +230,7 @@ export interface ImportApplyOptions {
   conflict: ImportConflict;
   conflictDecisions?: Record<string, ImportConflict>;
   entryPath?: string | null;
+  projectName?: string;
 }
 
 export interface ImportApplyResult {

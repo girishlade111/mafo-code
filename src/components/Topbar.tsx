@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
   Check,
   ChevronDown,
+  Clock,
   Code2,
-  ArrowUpFromLine,
+  FolderKanban,
+  FolderOpen,
+  FolderPlus,
+  Image,
   Keyboard,
   Moon,
   PanelBottom,
@@ -12,22 +18,36 @@ import {
   Save,
   Settings,
   Sun,
-  ArrowDownToLine,
 } from 'lucide-react';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import { notify } from '@/stores/notification-store';
 import { exportProjectZip } from '@/services/archive/zip-export';
+import { formatByteSize } from '@/services/storage/storage-stats';
 
 interface TopbarProps {
+  onNewProject: () => void;
+  onOpenProjects: () => void;
+  onOpenAssets: () => void;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
   onOpenImport: () => void;
   onRequestReset: () => void;
 }
 
+function formatShortDate(ts: number): string {
+  try {
+    return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  } catch {
+    return '';
+  }
+}
+
 export function Topbar({
+  onNewProject,
+  onOpenProjects,
+  onOpenAssets,
   onOpenSettings,
   onOpenShortcuts,
   onOpenImport,
@@ -40,31 +60,51 @@ export function Topbar({
   const panelLabel = panelOpen ? 'Hide Developer Panel' : 'Show Developer Panel';
   const mobileView = useSettingsStore((state) => state.mobileView);
   const update = useSettingsStore((state) => state.update);
+
   const saveNow = useWorkspaceStore((state) => state.saveNow);
   const workspace = useWorkspaceStore((state) => state.workspace);
+  const assets = useWorkspaceStore((state) => state.assets);
+  const activeProject = useWorkspaceStore((state) => state.activeProject);
+  const projects = useWorkspaceStore((state) => state.projects);
+  const openProject = useWorkspaceStore((state) => state.openProject);
   const requestRestart = useRuntimeStore((state) => state.requestRestart);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [recentOpen, setRecentOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const projectButton = useRef<HTMLButtonElement>(null);
 
   const fileCount = workspace.fileOrder.length;
+  const assetCount = Object.keys(assets).length;
   const entryFile = workspace.entryFileId ? workspace.files[workspace.entryFileId] : null;
-  const workspaceSummary =
-    fileCount === 0
-      ? 'Empty workspace'
-      : entryFile
-        ? `${fileCount} file${fileCount === 1 ? '' : 's'} · ${entryFile.path}`
-        : `${fileCount} file${fileCount === 1 ? '' : 's'}`;
+  const workspaceSummary = !activeProject
+    ? 'No active project'
+    : fileCount === 0 && assetCount === 0
+      ? `${activeProject.name} · Empty`
+      : [
+          activeProject.name,
+          `${fileCount} file${fileCount === 1 ? '' : 's'}`,
+          assetCount > 0 ? `${assetCount} asset${assetCount === 1 ? '' : 's'}` : null,
+          entryFile ? entryFile.path : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+
+  const recentProjects = projects.slice(0, 6);
 
   useEffect(() => {
-    if (!menuOpen) return undefined;
+    if (!menuOpen) {
+      setRecentOpen(false);
+      return undefined;
+    }
     const onPointerDown = (event: MouseEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
     };
     const items = () =>
-      Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+      Array.from(
+        menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+      );
     items()[0]?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -101,27 +141,45 @@ export function Topbar({
 
   const save = async () => {
     const ok = await saveNow({ explicit: true });
-    notify(ok ? 'success' : 'warning', ok ? 'Workspace saved locally.' : 'Could not save the workspace.');
+    notify(
+      ok ? 'success' : 'warning',
+      ok ? 'Project saved locally.' : 'Could not save the project.',
+    );
   };
 
   const exportZip = async () => {
     if (exporting) return;
-    const current = useWorkspaceStore.getState().workspace;
-    if (current.fileOrder.length === 0) {
-      notify('warning', 'There are no files in the workspace to export.');
+    const state = useWorkspaceStore.getState();
+    const assetList = Object.values(state.assets);
+    if (state.workspace.fileOrder.length === 0 && assetList.length === 0) {
+      notify('warning', 'There are no files or assets in the project to export.');
       return;
     }
     setExporting(true);
     setMenuOpen(false);
     projectButton.current?.focus();
     try {
-      const filename = await exportProjectZip(current);
+      const filename = await exportProjectZip(
+        state.workspace,
+        assetList,
+        state.activeProject?.name,
+      );
       notify('success', `Download started: ${filename}.`);
     } catch {
       notify('error', 'The ZIP export failed. Try again.');
     } finally {
       setExporting(false);
     }
+  };
+
+  const handleOpenRecent = async (projectId: string, projectName: string) => {
+    setMenuOpen(false);
+    const result = await openProject(projectId);
+    if (!result.ok) {
+      notify('error', result.error ?? `Could not open ${projectName}.`);
+      return;
+    }
+    notify('success', `Opened "${projectName}".`);
   };
 
   return (
@@ -171,8 +229,9 @@ export function Topbar({
         <button
           type="button"
           className="ui-button ui-button--icon ui-button--desktop"
-          aria-label="Save workspace"
+          aria-label="Save project"
           data-tooltip="Save (Ctrl+S)"
+          disabled={!activeProject}
           onClick={() => void save()}
         >
           <Save size={14} strokeWidth={1.8} />
@@ -247,7 +306,84 @@ export function Topbar({
             <ChevronDown size={12} strokeWidth={1.8} />
           </button>
           {menuOpen ? (
-            <div className="menu" role="menu" aria-label="Project actions">
+            <div className="menu menu--wide" role="menu" aria-label="Project actions">
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  projectButton.current?.focus();
+                  onNewProject();
+                }}
+              >
+                <FolderPlus size={13} strokeWidth={1.8} />
+                New project…
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  projectButton.current?.focus();
+                  onOpenProjects();
+                }}
+              >
+                <FolderOpen size={13} strokeWidth={1.8} />
+                Open project…
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                aria-expanded={recentOpen}
+                onClick={() => setRecentOpen((v) => !v)}
+              >
+                <Clock size={13} strokeWidth={1.8} />
+                <span style={{ flex: 1 }}>Recent projects</span>
+                <ChevronDown size={11} strokeWidth={1.8} />
+              </button>
+              {recentOpen ? (
+                <div className="menu__recent" role="group" aria-label="Recent projects">
+                  {recentProjects.length === 0 ? (
+                    <div className="menu__sublabel">No saved projects</div>
+                  ) : (
+                    recentProjects.map((project) => (
+                      <button
+                        key={project.id}
+                        type="button"
+                        role="menuitem"
+                        className="menu__item menu__item--indent"
+                        onClick={() => void handleOpenRecent(project.id, project.name)}
+                      >
+                        <span className="editor-file-menu__path">{project.name}</span>
+                        <span className="menu__submeta">
+                          {project.fileCount}f · {formatByteSize(project.estimatedByteSize)} ·{' '}
+                          {formatShortDate(project.lastOpenedAt || project.updatedAt)}
+                        </span>
+                        {activeProject?.id === project.id ? <Check size={11} /> : null}
+                      </button>
+                    ))
+                  )}
+                </div>
+              ) : null}
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  projectButton.current?.focus();
+                  onOpenProjects();
+                }}
+              >
+                <FolderKanban size={13} strokeWidth={1.8} />
+                Manage projects &amp; storage…
+              </button>
+
+              <div className="menu__separator" role="separator" />
+
               <button
                 type="button"
                 role="menuitem"
@@ -265,24 +401,41 @@ export function Topbar({
                 type="button"
                 role="menuitem"
                 className="menu__item"
-                disabled={exporting || fileCount === 0}
+                disabled={exporting || (fileCount === 0 && assetCount === 0)}
                 onClick={() => void exportZip()}
               >
                 <ArrowUpFromLine size={13} strokeWidth={1.8} />
                 Export ZIP
               </button>
-              <div className="menu__separator" role="separator" />
               <button
                 type="button"
                 role="menuitem"
                 className="menu__item"
+                disabled={!activeProject}
+                onClick={() => {
+                  setMenuOpen(false);
+                  projectButton.current?.focus();
+                  onOpenAssets();
+                }}
+              >
+                <Image size={13} strokeWidth={1.8} />
+                Project assets…
+              </button>
+
+              <div className="menu__separator" role="separator" />
+
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                disabled={!activeProject}
                 onClick={() => {
                   setMenuOpen(false);
                   void save();
                 }}
               >
                 <Check size={13} strokeWidth={1.8} />
-                Save workspace
+                Save project
               </button>
               <button
                 type="button"
@@ -296,18 +449,21 @@ export function Topbar({
                 <Keyboard size={13} strokeWidth={1.8} />
                 Keyboard shortcuts
               </button>
+
               <div className="menu__separator" role="separator" />
+
               <button
                 type="button"
                 role="menuitem"
                 className="menu__item"
+                disabled={!activeProject}
                 onClick={() => {
                   setMenuOpen(false);
                   onRequestReset();
                 }}
               >
                 <RotateCcw size={13} strokeWidth={1.8} />
-                Reset workspace
+                Reset current project
               </button>
             </div>
           ) : null}

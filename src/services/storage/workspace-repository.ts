@@ -1,24 +1,59 @@
-import type { ProjectFile, ProjectLanguage, ProjectWorkspace, WorkspaceRecord } from '@/types';
+import type {
+  ProjectAssetMeta,
+  ProjectFile,
+  ProjectLanguage,
+  ProjectRecord,
+  ProjectWorkspace,
+  StorageErrorKind,
+  WorkspaceRecord,
+} from '@/types';
 import {
+  buildMigratedProjectRecord,
   getDatabase,
   isIndexedDbAvailable,
   LEGACY_WORKSPACE_SCHEMA_VERSION,
+  V2_WORKSPACE_SCHEMA_VERSION,
   WORKSPACE_ID,
   WORKSPACE_SCHEMA_VERSION,
 } from './db';
 import {
+  clearMemoryAssets,
+  deleteProjectAssets,
+  duplicateProjectAssets,
+  listProjectAssetMetas,
+} from './asset-repository';
+import {
+  cloneWorkspace,
   createEmptyWorkspace,
+  estimateAssetsBytes,
+  estimateWorkspaceSourceBytes,
   repairWorkspace,
   workspaceFromLegacy,
 } from '@/services/project/virtual-filesystem';
 import { normalizeProjectPath, projectBasename } from '@/services/project/project-paths';
 import { safeStorage } from '@/features/settings/preferences';
+import { createId } from '@/utils/id';
+
+const ACTIVE_PROJECT_KEY = 'code-compiler:active-project:v1';
+const INITIALIZED_PROJECTS_KEY = 'code-compiler:projects-initialized:v1';
 
 export type LoadWorkspaceResult =
   | { status: 'found'; workspace: ProjectWorkspace; updatedAt: number; migrated: boolean }
   | { status: 'empty' }
-  | { status: 'unavailable'; message: string }
-  | { status: 'invalid'; message: string };
+  | { status: 'unavailable'; message: string; errorKind?: StorageErrorKind }
+  | { status: 'invalid'; message: string; errorKind?: StorageErrorKind };
+
+export type LoadProjectResult =
+  | {
+      status: 'found';
+      project: ProjectRecord;
+      workspace: ProjectWorkspace;
+      assets: ProjectAssetMeta[];
+      migrated: boolean;
+    }
+  | { status: 'empty' }
+  | { status: 'unavailable'; message: string; errorKind: StorageErrorKind }
+  | { status: 'invalid'; message: string; errorKind: StorageErrorKind };
 
 const LANGUAGES: ReadonlySet<ProjectLanguage> = new Set<ProjectLanguage>([
   'html',
@@ -27,6 +62,41 @@ const LANGUAGES: ReadonlySet<ProjectLanguage> = new Set<ProjectLanguage>([
   'json',
   'markdown',
 ]);
+
+export function getActiveProjectIdPref(): string | null {
+  try {
+    const value = safeStorage?.getItem(ACTIVE_PROJECT_KEY);
+    return value && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveProjectIdPref(projectId: string | null): void {
+  try {
+    if (!safeStorage) return;
+    if (projectId) safeStorage.setItem(ACTIVE_PROJECT_KEY, projectId);
+    else safeStorage.removeItem(ACTIVE_PROJECT_KEY);
+  } catch {
+    // Preference storage is best-effort.
+  }
+}
+
+export function hasInitializedProjectsPref(): boolean {
+  try {
+    return safeStorage?.getItem(INITIALIZED_PROJECTS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markInitializedProjectsPref(): void {
+  try {
+    safeStorage?.setItem(INITIALIZED_PROJECTS_KEY, '1');
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 function readPreferredActiveFile(): string | null {
   try {
@@ -88,22 +158,23 @@ function normalizeWorkspaceFiles(files: unknown): ProjectFile[] {
 export function recordToWorkspace(record: WorkspaceRecord): ProjectWorkspace | null {
   if (!Array.isArray(record.files)) return null;
   const updatedAt = typeof record.updatedAt === 'number' ? record.updatedAt : Date.now();
+  const id = record.id || WORKSPACE_ID;
   if (record.files.length === 0) {
-    return createEmptyWorkspace(updatedAt);
+    return createEmptyWorkspace(updatedAt, id);
   }
   const files = normalizeWorkspaceFiles(record.files);
   if (files.length === 0) return null;
   const fileMap: Record<string, ProjectFile> = {};
   for (const file of files) fileMap[file.id] = file;
   const order = Array.isArray(record.fileOrder)
-    ? record.fileOrder.filter((id) => typeof id === 'string' && fileMap[id])
+    ? record.fileOrder.filter((fileId) => typeof fileId === 'string' && fileMap[fileId])
     : [];
   const fileOrder = order.length > 0 ? order : files.map((file) => file.id);
   for (const file of files) {
     if (!fileOrder.includes(file.id)) fileOrder.push(file.id);
   }
   return repairWorkspace({
-    id: record.id || WORKSPACE_ID,
+    id,
     schemaVersion: WORKSPACE_SCHEMA_VERSION,
     files: fileMap,
     fileOrder,
@@ -130,6 +201,7 @@ export function migrateLegacyRecord(record: Partial<WorkspaceRecord>): ProjectWo
     record.js,
     updatedAt,
     readPreferredActiveFile(),
+    record.id || WORKSPACE_ID,
   );
 }
 
@@ -149,37 +221,86 @@ export function workspaceToRecord(workspace: ProjectWorkspace, updatedAt = Date.
   };
 }
 
-export async function loadWorkspace(): Promise<LoadWorkspaceResult> {
+export function classifyStorageError(error: unknown): StorageErrorKind {
+  if (!error || typeof error !== 'object') return 'unknown';
+  const name = (error as { name?: string }).name ?? '';
+  const message = (error as { message?: string }).message ?? '';
+
+  if (name === 'QuotaExceededError' || /quota/i.test(message)) {
+    return 'quota';
+  }
+  if (
+    name === 'SecurityError' ||
+    /access to the Indexed Database API is denied|security/i.test(message)
+  ) {
+    return 'security';
+  }
+  if (name === 'VersionError' || /version|migration|upgrade/i.test(message)) {
+    return 'version';
+  }
+  if (
+    name === 'InvalidStateError' ||
+    /not available|unavailable|closing|closed/i.test(message)
+  ) {
+    return 'unavailable';
+  }
+  return 'unknown';
+}
+
+export function describeStorageError(error: unknown): string {
+  const kind = classifyStorageError(error);
+  switch (kind) {
+    case 'quota':
+      return 'Browser storage quota is full. Free space in Manage Projects or export a ZIP backup.';
+    case 'security':
+      return 'IndexedDB access was denied by browser security or sandbox restrictions.';
+    case 'version':
+      return 'Database schema version mismatch. Export your current project as a ZIP backup.';
+    case 'unavailable':
+      return 'Local storage is unavailable in this browser context.';
+    default:
+      if (error instanceof Error && error.message) return error.message;
+      return 'An unknown storage error occurred.';
+  }
+}
+
+export async function loadWorkspace(projectId = WORKSPACE_ID): Promise<LoadWorkspaceResult> {
   if (!isIndexedDbAvailable()) {
-    return { status: 'unavailable', message: 'IndexedDB is not available in this browser.' };
+    return {
+      status: 'unavailable',
+      message: 'IndexedDB is not available in this browser.',
+      errorKind: 'unavailable',
+    };
   }
   try {
     const db = getDatabase();
-    const record = await db.workspaces.get(WORKSPACE_ID);
+    const record = await db.workspaces.get(projectId);
     if (!record) return { status: 'empty' };
     if (typeof record.schemaVersion === 'number' && record.schemaVersion > WORKSPACE_SCHEMA_VERSION) {
       return {
         status: 'invalid',
         message: 'Saved workspace uses a newer storage format than this application supports.',
+        errorKind: 'version',
       };
     }
     const updatedAt = typeof record.updatedAt === 'number' ? record.updatedAt : Date.now();
 
-    if (record.schemaVersion !== WORKSPACE_SCHEMA_VERSION) {
-      const canMigrateLegacy =
-        record.schemaVersion === LEGACY_WORKSPACE_SCHEMA_VERSION ||
-        (record.schemaVersion === undefined && typeof record.html === 'string');
-      const legacy = canMigrateLegacy ? migrateLegacyRecord(record) : null;
+    if (
+      record.schemaVersion === LEGACY_WORKSPACE_SCHEMA_VERSION ||
+      (record.schemaVersion === undefined && typeof record.html === 'string')
+    ) {
+      const legacy = migrateLegacyRecord(record);
       if (!legacy) {
         return {
           status: 'invalid',
           message: 'Saved workspace data is incomplete or uses an unsupported format.',
+          errorKind: 'version',
         };
       }
       try {
         await db.workspaces.put(workspaceToRecord(legacy, updatedAt));
       } catch {
-        // Keep the migrated workspace in memory even if the rewrite fails.
+        // Keep the migrated workspace in memory even if rewrite fails.
       }
       return { status: 'found', workspace: legacy, updatedAt, migrated: true };
     }
@@ -189,13 +310,20 @@ export async function loadWorkspace(): Promise<LoadWorkspaceResult> {
       return {
         status: 'invalid',
         message: 'Saved workspace data is incomplete or uses an unsupported format.',
+        errorKind: 'version',
       };
     }
-    return { status: 'found', workspace, updatedAt, migrated: false };
+    return {
+      status: 'found',
+      workspace,
+      updatedAt,
+      migrated: record.schemaVersion === V2_WORKSPACE_SCHEMA_VERSION,
+    };
   } catch (error) {
     return {
       status: 'unavailable',
-      message: error instanceof Error ? error.message : 'Unable to open local workspace storage.',
+      message: describeStorageError(error),
+      errorKind: classifyStorageError(error),
     };
   }
 }
@@ -209,15 +337,239 @@ export async function saveWorkspace(workspace: ProjectWorkspace): Promise<number
   return updatedAt;
 }
 
-export function describeStorageError(error: unknown): string {
-  if (error instanceof DOMException) {
-    if (error.name === 'QuotaExceededError') {
-      return 'Local storage quota is exhausted. Export your project as a backup.';
-    }
-    if (error.name === 'InvalidStateError') {
-      return 'Local storage is unavailable in this browser context.';
+export async function listProjects(): Promise<ProjectRecord[]> {
+  if (!isIndexedDbAvailable()) return [];
+  const db = getDatabase();
+  const projects = await db.projects.toArray();
+  const workspaces = await db.workspaces.toArray();
+
+  // Repair any orphaned workspace records that do not yet have a ProjectRecord.
+  const byId = new Map<string, ProjectRecord>(projects.map((p) => [p.id, p]));
+  const missing: ProjectRecord[] = [];
+  for (const ws of workspaces) {
+    if (!byId.has(ws.id)) {
+      const rec = buildMigratedProjectRecord(ws);
+      byId.set(rec.id, rec);
+      missing.push(rec);
     }
   }
-  if (error instanceof Error && error.message) return error.message;
-  return 'An unknown storage error occurred.';
+  if (missing.length > 0) {
+    await db.projects.bulkPut(missing);
+  }
+  return [...byId.values()].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+}
+
+export async function loadInitialProject(): Promise<LoadProjectResult> {
+  if (!isIndexedDbAvailable()) {
+    return {
+      status: 'unavailable',
+      message: 'IndexedDB is not available in this browser.',
+      errorKind: 'unavailable',
+    };
+  }
+  try {
+    const projects = await listProjects();
+    if (projects.length === 0) {
+      return { status: 'empty' };
+    }
+    const preferredId = getActiveProjectIdPref();
+    const target =
+      (preferredId ? projects.find((p) => p.id === preferredId) : undefined) ?? projects[0];
+    return await loadProject(target.id);
+  } catch (error) {
+    return {
+      status: 'unavailable',
+      message: describeStorageError(error),
+      errorKind: classifyStorageError(error),
+    };
+  }
+}
+
+export async function loadProject(projectId: string): Promise<LoadProjectResult> {
+  if (!isIndexedDbAvailable()) {
+    return {
+      status: 'unavailable',
+      message: 'IndexedDB is not available in this browser.',
+      errorKind: 'unavailable',
+    };
+  }
+  try {
+    const db = getDatabase();
+    const wsResult = await loadWorkspace(projectId);
+    if (wsResult.status === 'empty') return { status: 'empty' };
+    if (wsResult.status === 'invalid') {
+      return {
+        status: 'invalid',
+        message: wsResult.message,
+        errorKind: wsResult.errorKind ?? 'version',
+      };
+    }
+    if (wsResult.status === 'unavailable') {
+      return {
+        status: 'unavailable',
+        message: wsResult.message,
+        errorKind: wsResult.errorKind ?? 'unavailable',
+      };
+    }
+
+    const assets = await listProjectAssetMetas(projectId);
+    const now = Date.now();
+    let project = await db.projects.get(projectId);
+    if (!project) {
+      project = {
+        ...buildMigratedProjectRecord(workspaceToRecord(wsResult.workspace, wsResult.updatedAt), now),
+        assetCount: assets.length,
+        estimatedByteSize:
+          estimateWorkspaceSourceBytes(wsResult.workspace) + estimateAssetsBytes(assets),
+      };
+    } else {
+      project = {
+        ...project,
+        lastOpenedAt: now,
+        fileCount: wsResult.workspace.fileOrder.length,
+        assetCount: assets.length,
+        estimatedByteSize:
+          estimateWorkspaceSourceBytes(wsResult.workspace) + estimateAssetsBytes(assets),
+      };
+    }
+    await db.projects.put(project);
+    setActiveProjectIdPref(project.id);
+    markInitializedProjectsPref();
+
+    return {
+      status: 'found',
+      project,
+      workspace: wsResult.workspace,
+      assets,
+      migrated: wsResult.migrated,
+    };
+  } catch (error) {
+    return {
+      status: 'unavailable',
+      message: describeStorageError(error),
+      errorKind: classifyStorageError(error),
+    };
+  }
+}
+
+export async function saveProject(
+  project: ProjectRecord,
+  workspace: ProjectWorkspace,
+  assets: ProjectAssetMeta[],
+  options?: { updateLastOpened?: boolean },
+): Promise<ProjectRecord> {
+  if (!isIndexedDbAvailable()) {
+    throw new Error('IndexedDB is not available. Source code cannot be saved locally.');
+  }
+  const db = getDatabase();
+  const now = Date.now();
+  const nextProject: ProjectRecord = {
+    ...project,
+    id: workspace.id,
+    updatedAt: now,
+    lastOpenedAt: options?.updateLastOpened ? now : project.lastOpenedAt || now,
+    fileCount: workspace.fileOrder.length,
+    assetCount: assets.length,
+    estimatedByteSize: estimateWorkspaceSourceBytes(workspace) + estimateAssetsBytes(assets),
+    schemaVersion: WORKSPACE_SCHEMA_VERSION,
+  };
+  const record = workspaceToRecord(workspace, now);
+  await db.transaction('rw', db.projects, db.workspaces, async () => {
+    await db.workspaces.put(record);
+    await db.projects.put(nextProject);
+  });
+  markInitializedProjectsPref();
+  return nextProject;
+}
+
+export async function renameProjectRecord(projectId: string, name: string): Promise<ProjectRecord | null> {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('A project name is required.');
+  if (!isIndexedDbAvailable()) return null;
+  const db = getDatabase();
+  const existing = await db.projects.get(projectId);
+  if (!existing) return null;
+  const updated: ProjectRecord = {
+    ...existing,
+    name: trimmed,
+    updatedAt: Date.now(),
+  };
+  await db.projects.put(updated);
+  return updated;
+}
+
+export async function duplicateProjectRecord(
+  sourceProjectId: string,
+  newName: string,
+): Promise<{ project: ProjectRecord; workspace: ProjectWorkspace; assets: ProjectAssetMeta[] } | null> {
+  if (!isIndexedDbAvailable()) {
+    throw new Error('IndexedDB is not available.');
+  }
+  const db = getDatabase();
+  const sourceWs = await db.workspaces.get(sourceProjectId);
+  const sourceMeta = await db.projects.get(sourceProjectId);
+  if (!sourceWs) return null;
+  const parsedWs = recordToWorkspace(sourceWs);
+  if (!parsedWs) return null;
+
+  const now = Date.now();
+  const newProjectId = createId('proj');
+  const cloned = cloneWorkspace(parsedWs);
+  cloned.id = newProjectId;
+  cloned.updatedAt = now;
+
+  const copiedAssets = await duplicateProjectAssets(sourceProjectId, newProjectId, now);
+  const newProject: ProjectRecord = {
+    id: newProjectId,
+    name: newName.trim() || `${sourceMeta?.name ?? 'Project'} Copy`,
+    createdAt: now,
+    updatedAt: now,
+    lastOpenedAt: now,
+    fileCount: cloned.fileOrder.length,
+    assetCount: copiedAssets.length,
+    estimatedByteSize:
+      estimateWorkspaceSourceBytes(cloned) + estimateAssetsBytes(copiedAssets),
+    schemaVersion: WORKSPACE_SCHEMA_VERSION,
+  };
+
+  try {
+    await db.transaction('rw', db.projects, db.workspaces, async () => {
+      await db.workspaces.put(workspaceToRecord(cloned, now));
+      await db.projects.put(newProject);
+    });
+  } catch (error) {
+    // Clean up copied assets if workspace/project write fails so no partial duplicate remains.
+    await deleteProjectAssets(newProjectId).catch(() => undefined);
+    throw error;
+  }
+
+  return { project: newProject, workspace: cloned, assets: copiedAssets };
+}
+
+export async function deleteProjectRecord(projectId: string): Promise<void> {
+  clearMemoryAssets(projectId);
+  if (!isIndexedDbAvailable()) return;
+  const db = getDatabase();
+  await db.transaction('rw', db.projects, db.workspaces, db.assets, async () => {
+    await db.assets.where('projectId').equals(projectId).delete();
+    await db.workspaces.delete(projectId);
+    await db.projects.delete(projectId);
+  });
+  if (getActiveProjectIdPref() === projectId) {
+    setActiveProjectIdPref(null);
+  }
+}
+
+export async function deleteAllProjectRecords(): Promise<void> {
+  clearMemoryAssets();
+  if (isIndexedDbAvailable()) {
+    const db = getDatabase();
+    await db.transaction('rw', db.projects, db.workspaces, db.assets, async () => {
+      await db.assets.clear();
+      await db.workspaces.clear();
+      await db.projects.clear();
+    });
+  }
+  setActiveProjectIdPref(null);
+  markInitializedProjectsPref();
 }

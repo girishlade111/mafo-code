@@ -51,7 +51,7 @@ export function FilePicker({
         const files = Array.from(transfer.files);
         const archives = files.filter((file) => /\.zip$/i.test(file.name));
         if (archives.length && (archives.length !== 1 || files.length !== 1)) {
-          onError('Drop one ZIP archive or a group of source files, not both.');
+          onError('Drop one ZIP archive or a group of project files, not both.');
         } else if (files.length) {
           onSelect(files, archives.length ? 'zip' : 'files');
         } else {
@@ -62,10 +62,10 @@ export function FilePicker({
       <Icon size={17} aria-hidden="true" />
       <span>
         {mode === 'folder'
-          ? 'Select a folder with HTML, CSS, JavaScript, JSON, or Markdown files'
+          ? 'Select a project folder (HTML, CSS, JS, JSON, Markdown, and media assets)'
           : mode === 'zip'
             ? 'Drop a ZIP archive'
-            : 'Drop HTML, CSS, JavaScript, JSON, or Markdown files'}
+            : 'Drop source files or website assets (images, SVG, fonts, audio, video)'}
       </span>
       {mode === 'folder' && !folderSupported ? (
         <span role="status">

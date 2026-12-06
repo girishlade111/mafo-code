@@ -1,19 +1,21 @@
 import { DEFAULT_CSS, DEFAULT_HTML, DEFAULT_JS } from '@/constants/files';
-import type { ProjectFile, ProjectLanguage, ProjectWorkspace } from '@/types';
+import type { ProjectAssetMeta, ProjectFile, ProjectLanguage, ProjectWorkspace } from '@/types';
 import { createId } from '@/utils/id';
 import {
   classifyProjectLanguage,
   isSupportedProjectPath,
+  joinProjectPath,
   normalizeProjectPath,
   projectBasename,
   projectDirname,
   projectExtension,
   ProjectPathError,
+  resolveLocalReferenceParts,
   suggestUniqueProjectPath,
 } from './project-paths';
 
 export const WORKSPACE_RECORD_ID = 'default';
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export const LEGACY_FILE_IDS = {
   html: 'html',
@@ -50,7 +52,10 @@ export function createProjectFile(
   };
 }
 
-export function createDefaultWorkspace(now = Date.now()): ProjectWorkspace {
+export function createDefaultWorkspace(
+  now = Date.now(),
+  id = WORKSPACE_RECORD_ID,
+): ProjectWorkspace {
   const files: Record<string, ProjectFile> = {
     [LEGACY_FILE_IDS.html]: {
       id: LEGACY_FILE_IDS.html,
@@ -84,7 +89,7 @@ export function createDefaultWorkspace(now = Date.now()): ProjectWorkspace {
     },
   };
   return {
-    id: WORKSPACE_RECORD_ID,
+    id,
     schemaVersion: CURRENT_SCHEMA_VERSION,
     files,
     fileOrder: [LEGACY_FILE_IDS.html, LEGACY_FILE_IDS.css, LEGACY_FILE_IDS.js],
@@ -95,9 +100,12 @@ export function createDefaultWorkspace(now = Date.now()): ProjectWorkspace {
   };
 }
 
-export function createEmptyWorkspace(now = Date.now()): ProjectWorkspace {
+export function createEmptyWorkspace(
+  now = Date.now(),
+  id = WORKSPACE_RECORD_ID,
+): ProjectWorkspace {
   return {
-    id: WORKSPACE_RECORD_ID,
+    id,
     schemaVersion: CURRENT_SCHEMA_VERSION,
     files: {},
     fileOrder: [],
@@ -114,8 +122,9 @@ export function workspaceFromLegacy(
   js: string,
   updatedAt = Date.now(),
   preferredActiveFile?: string | null,
+  id = WORKSPACE_RECORD_ID,
 ): ProjectWorkspace {
-  const workspace = createDefaultWorkspace(updatedAt);
+  const workspace = createDefaultWorkspace(updatedAt, id);
   workspace.files[LEGACY_FILE_IDS.html] = {
     ...workspace.files[LEGACY_FILE_IDS.html],
     content: html,
@@ -186,12 +195,33 @@ export function findFileByPath(
   return null;
 }
 
-export function pathExists(workspace: ProjectWorkspace, path: string): boolean {
-  return findFileByPath(workspace, path) !== null;
+export function findAssetByPath(
+  assets: Record<string, ProjectAssetMeta>,
+  path: string,
+): ProjectAssetMeta | null {
+  const normalized = path.replace(/\\/g, '/');
+  for (const asset of Object.values(assets)) {
+    if (asset.path === normalized) return asset;
+  }
+  return null;
 }
 
-export function uniqueProjectPath(workspace: ProjectWorkspace, path: string): string {
-  return suggestUniqueProjectPath(path, (candidate) => pathExists(workspace, candidate));
+export function pathExists(
+  workspace: ProjectWorkspace,
+  path: string,
+  assets?: Record<string, ProjectAssetMeta>,
+): boolean {
+  if (findFileByPath(workspace, path) !== null) return true;
+  if (assets && findAssetByPath(assets, path) !== null) return true;
+  return false;
+}
+
+export function uniqueProjectPath(
+  workspace: ProjectWorkspace,
+  path: string,
+  assets?: Record<string, ProjectAssetMeta>,
+): string {
+  return suggestUniqueProjectPath(path, (candidate) => pathExists(workspace, candidate, assets));
 }
 
 export function isEntryLanguage(language: ProjectLanguage): boolean {
@@ -210,6 +240,96 @@ export function chooseEntryFileId(files: ProjectFile[]): string | null {
 
 export function firstHtmlFile(workspace: ProjectWorkspace): ProjectFile | null {
   return orderedProjectFiles(workspace).find((file) => file.language === 'html') ?? null;
+}
+
+export function listHtmlFiles(workspace: ProjectWorkspace): ProjectFile[] {
+  return orderedProjectFiles(workspace).filter((file) => file.language === 'html');
+}
+
+/**
+ * Resolve an HTML page navigation target inside the virtual project.
+ * Preserves exact path casing, supports directory index resolution where unambiguous,
+ * and never guesses an unrelated file by basename.
+ */
+export function resolveVirtualHtmlPage(
+  workspace: ProjectWorkspace,
+  reference: string,
+  fromPath: string,
+): {
+  file: ProjectFile | null;
+  requestedPath: string;
+  query: string;
+  hash: string;
+} | null {
+  const parts = resolveLocalReferenceParts(reference, fromPath);
+  if (!parts) return null;
+
+  const byPath = new Map<string, ProjectFile>();
+  for (const file of Object.values(workspace.files)) {
+    if (file.language === 'html') {
+      byPath.set(file.path, file);
+    }
+  }
+
+  if (!parts.path) {
+    // Root "/" or "./"
+    const rootIndex =
+      byPath.get('index.html') ??
+      byPath.get('index.htm') ??
+      (workspace.entryFileId ? byPath.get(workspace.files[workspace.entryFileId]?.path ?? '') : undefined) ??
+      null;
+    return {
+      file: rootIndex,
+      requestedPath: 'index.html',
+      query: parts.query,
+      hash: parts.hash,
+    };
+  }
+
+  const exact = byPath.get(parts.path);
+  if (exact) {
+    return {
+      file: exact,
+      requestedPath: parts.path,
+      query: parts.query,
+      hash: parts.hash,
+    };
+  }
+
+  // Unambiguous directory index resolution (e.g. "pages/" or "pages" -> "pages/index.html").
+  const dirIndexHtml = joinProjectPath(parts.path, 'index.html');
+  const dirIndexHtm = joinProjectPath(parts.path, 'index.htm');
+  const directoryPrefix = `${parts.path}/`;
+  const hasDirectoryFiles = Object.values(workspace.files).some((file) =>
+    file.path.startsWith(directoryPrefix),
+  );
+  if (parts.isDirectory || hasDirectoryFiles) {
+    const dirFile = byPath.get(dirIndexHtml) ?? byPath.get(dirIndexHtm) ?? null;
+    if (dirFile) {
+      return {
+        file: dirFile,
+        requestedPath: dirFile.path,
+        query: parts.query,
+        hash: parts.hash,
+      };
+    }
+  }
+
+  return {
+    file: null,
+    requestedPath: parts.isDirectory ? dirIndexHtml : parts.path,
+    query: parts.query,
+    hash: parts.hash,
+  };
+}
+
+export function findCustom404Page(workspace: ProjectWorkspace): ProjectFile | null {
+  for (const file of Object.values(workspace.files)) {
+    if (file.language === 'html' && (file.path === '404.html' || file.path === '404.htm')) {
+      return file;
+    }
+  }
+  return null;
 }
 
 export function listProjectDirectories(workspace: ProjectWorkspace): string[] {
@@ -325,4 +445,22 @@ export function isSupportedPath(path: string): boolean {
 
 export function basenameOf(path: string): string {
   return projectBasename(path);
+}
+
+const utf8Encoder = new TextEncoder();
+
+export function estimateWorkspaceSourceBytes(workspace: ProjectWorkspace): number {
+  let total = 0;
+  for (const file of Object.values(workspace.files)) {
+    total += utf8Encoder.encode(file.content).length;
+  }
+  return total;
+}
+
+export function estimateAssetsBytes(assets: Iterable<Pick<ProjectAssetMeta, 'byteSize'>>): number {
+  let total = 0;
+  for (const asset of assets) {
+    total += Math.max(0, asset.byteSize || 0);
+  }
+  return total;
 }

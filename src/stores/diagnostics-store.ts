@@ -17,6 +17,7 @@ interface DiagnosticsState {
   runtimeProblems: Problem[];
   setStaticProblems: (problems: Problem[]) => void;
   setRuntimeProblems: (problems: Problem[]) => void;
+  addRuntimeProblem: (problem: Problem) => void;
   clearRuntimeProblems: () => void;
 }
 
@@ -25,6 +26,8 @@ export const useDiagnosticsStore = create<DiagnosticsState>()((set) => ({
   runtimeProblems: [],
   setStaticProblems: (problems) => set({ staticProblems: dedupe(problems) }),
   setRuntimeProblems: (problems) => set({ runtimeProblems: dedupe(problems) }),
+  addRuntimeProblem: (problem) =>
+    set((state) => ({ runtimeProblems: dedupe([...state.runtimeProblems, problem]) })),
   clearRuntimeProblems: () => set({ runtimeProblems: [] }),
 }));
 
