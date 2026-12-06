@@ -1,55 +1,3 @@
-import type { SourceFileId } from '@/types';
-
-export interface SourceFileMeta {
-  id: SourceFileId;
-  name: string;
-  language: string;
-  monacoLanguage: string;
-  tabLabel: string;
-  colorVar: string;
-}
-
-export const SOURCE_FILES: readonly SourceFileMeta[] = [
-  {
-    id: 'html',
-    name: 'index.html',
-    language: 'HTML',
-    monacoLanguage: 'html',
-    tabLabel: 'index.html',
-    colorVar: 'var(--html-color)',
-  },
-  {
-    id: 'css',
-    name: 'style.css',
-    language: 'CSS',
-    monacoLanguage: 'css',
-    tabLabel: 'style.css',
-    colorVar: 'var(--css-color)',
-  },
-  {
-    id: 'js',
-    name: 'script.js',
-    language: 'JavaScript',
-    monacoLanguage: 'javascript',
-    tabLabel: 'script.js',
-    colorVar: 'var(--javascript-color)',
-  },
-];
-
-export const SOURCE_FILE_MAP: Record<SourceFileId, SourceFileMeta> = {
-  html: SOURCE_FILES[0],
-  css: SOURCE_FILES[1],
-  js: SOURCE_FILES[2],
-};
-
-export function isSourceFileId(value: unknown): value is SourceFileId {
-  return value === 'html' || value === 'css' || value === 'js';
-}
-
-export function sourceFileName(id: SourceFileId): string {
-  return SOURCE_FILE_MAP[id].name;
-}
-
 export const DEFAULT_HTML = `<!DOCTYPE html>
 <html lang="en">
   <head>
@@ -63,7 +11,7 @@ export const DEFAULT_HTML = `<!DOCTYPE html>
         <p class="demo__eyebrow">Code Compiler</p>
         <h1>Build something small.</h1>
         <p class="demo__lede">
-          Edit the HTML, CSS, and JavaScript files. The preview updates as you type.
+          Edit the project files. The preview updates as you type.
         </p>
       </header>
 
@@ -232,9 +180,3 @@ decrementButton?.addEventListener("click", () => {
 
 console.log("Code Compiler demo ready.");
 `;
-
-export const DEFAULT_SOURCES = {
-  html: DEFAULT_HTML,
-  css: DEFAULT_CSS,
-  js: DEFAULT_JS,
-};

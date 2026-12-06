@@ -1,7 +1,26 @@
-export type SourceFileId = 'html' | 'css' | 'js';
-
 export type ThemeName = 'dark' | 'light';
 
+export type ProjectLanguage = 'html' | 'css' | 'javascript' | 'json' | 'markdown';
+
+export interface ProjectFile {
+  id: string;
+  path: string;
+  content: string;
+  language: ProjectLanguage;
+  updatedAt: number;
+}
+
+export interface ProjectWorkspace {
+  files: Record<string, ProjectFile>;
+  fileOrder: string[];
+  activeFileId: string;
+  entryFileId: string;
+}
+
+/**
+ * Derived preview inputs. The workspace is the source of truth; this shape is
+ * produced by the preview adapter so the sandbox runtime stays single-page.
+ */
 export interface SourceFiles {
   html: string;
   css: string;
@@ -10,11 +29,16 @@ export interface SourceFiles {
 
 export interface WorkspaceRecord {
   id: string;
-  html: string;
-  css: string;
-  js: string;
+  files: ProjectFile[];
+  fileOrder: string[];
+  activeFileId: string;
+  entryFileId: string;
   updatedAt: number;
   schemaVersion: number;
+  /** Legacy v1 fields, read only during migration. */
+  html?: string;
+  css?: string;
+  js?: string;
 }
 
 export type SaveStatus = 'loading' | 'saved' | 'saving' | 'error' | 'unavailable' | 'idle';
@@ -32,7 +56,7 @@ export interface Problem {
   severity: ProblemSeverity;
   origin: ProblemOrigin;
   sourceLabel: string;
-  file: SourceFileId | null;
+  file: string | null;
   line?: number;
   column?: number;
   message: string;
@@ -97,7 +121,7 @@ export interface EditorPosition {
 }
 
 export interface NavigationRequest {
-  file: SourceFileId;
+  file: string;
   line: number;
   column: number;
   nonce: number;
@@ -107,21 +131,31 @@ export interface ImportCandidate {
   path: string;
   name: string;
   content: string;
+  language: ProjectLanguage;
   size?: number;
   origin?: 'file' | 'folder' | 'zip';
 }
 
 export interface ImportResult {
-  candidates: Record<SourceFileId, ImportCandidate[]>;
-  suggested: Record<SourceFileId, string | null>;
+  files: ImportCandidate[];
+  suggestedEntry: string | null;
   warnings: string[];
   ignoredCount: number;
   archiveName: string;
 }
 
-export type ImportMapping = Record<SourceFileId, string | 'keep' | 'clear'>;
+export type ImportMode = 'merge' | 'replace';
 
-export interface RuntimeMessageBase {
-  instanceId: string;
-  revision: number;
+export type ImportConflict = 'skip' | 'overwrite';
+
+export interface ImportApplyOptions {
+  mode: ImportMode;
+  conflict: ImportConflict;
+  entryPath?: string | null;
+}
+
+export interface ImportApplyResult {
+  added: number;
+  updated: number;
+  skipped: number;
 }
