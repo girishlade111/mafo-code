@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import type { ImportCandidate, ImportResult } from '@/types';
-import { projectBasename } from '@/services/project/project-paths';
+import { normalizeProjectPath, projectBasename } from '@/services/project/project-paths';
 import {
   ZIP_LIMITS,
   ZipImportError,
@@ -89,17 +89,25 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
   let totalBytes = 0;
   let unsafeCount = 0;
   let binaryCount = 0;
+  let duplicateCount = 0;
 
   for (const entry of entries) {
     signal?.throwIfAborted();
     if (entry.dir) continue;
-    const path = entry.name.replace(/\\/g, '/');
-    if (isUnsafeArchivePath(entry.unsafeOriginalName ?? path)) {
+    const rawPath = entry.name.replace(/\\/g, '/');
+    if (isUnsafeArchivePath(entry.unsafeOriginalName ?? rawPath)) {
       unsafeCount += 1;
       continue;
     }
-    if (isIgnoredArchivePath(path) || entry.dir) {
+    if (isIgnoredArchivePath(rawPath)) {
       ignoredCount += 1;
+      continue;
+    }
+    let path: string;
+    try {
+      path = normalizeProjectPath(rawPath);
+    } catch {
+      unsafeCount += 1;
       continue;
     }
     const language = classifyExtension(path);
@@ -108,6 +116,7 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
       continue;
     }
     if (seenPaths.has(path)) {
+      duplicateCount += 1;
       ignoredCount += 1;
       continue;
     }
@@ -155,6 +164,9 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
 
   if (unsafeCount > 0) {
     warnings.push(`${unsafeCount} archive ${unsafeCount === 1 ? 'entry was' : 'entries were'} ignored because the path was unsafe.`);
+  }
+  if (duplicateCount > 0) {
+    warnings.push(`${duplicateCount} duplicate normalized archive ${duplicateCount === 1 ? 'path was' : 'paths were'} skipped.`);
   }
   if (binaryCount > 0) {
     warnings.push(`${binaryCount} file${binaryCount === 1 ? '' : 's'} with a source extension contained binary data and ${binaryCount === 1 ? 'was' : 'were'} ignored.`);

@@ -1,6 +1,7 @@
 import type { ImportCandidate, ImportResult, ProjectLanguage } from '@/types';
 import {
   classifyProjectLanguage,
+  normalizeProjectPath,
   projectBasename,
   resolveProjectReference,
 } from '@/services/project/project-paths';
@@ -107,11 +108,24 @@ function collectHtmlReferences(html: string): HtmlReference[] {
 }
 
 /**
+ * Strip a single common outer directory segment when importing a folder
+ * (e.g. "website/index.html" + "website/css/main.css" -> "index.html" + "css/main.css").
+ */
+export function stripCommonRootFolder(paths: string[]): string[] {
+  if (paths.length === 0) return paths;
+  const firstSegments = paths.map((path) => {
+    const slash = path.indexOf('/');
+    return slash > 0 ? path.slice(0, slash) : null;
+  });
+  const root = firstSegments[0];
+  if (!root || !firstSegments.every((segment) => segment === root)) {
+    return paths;
+  }
+  return paths.map((path) => path.slice(root.length + 1));
+}
+
+/**
  * Build the final import result from decoded files.
- *
- * The multi-file workspace keeps every supported file, so this step only ranks
- * the files, proposes an HTML entry page, and reports anything that cannot be
- * previewed by the single-page runtime.
  */
 export function finalizeImport(
   files: ImportCandidate[],
@@ -121,7 +135,9 @@ export function finalizeImport(
 ): ImportResult {
   const sorted = [...files].sort(compareImportCandidates);
   if (sorted.length === 0) {
-    throw new ZipImportError(warnings[0] ?? 'No supported HTML, CSS, JavaScript, JSON, or Markdown files were found.');
+    throw new ZipImportError(
+      warnings[0] ?? 'No supported HTML, CSS, JavaScript, JSON, or Markdown files were found.',
+    );
   }
 
   const html = sorted.filter((file) => file.language === 'html');
@@ -157,16 +173,34 @@ export async function parseSourceFiles(
   signal: AbortSignal,
 ): Promise<ImportResult> {
   if (files.length > ZIP_LIMITS.maxEntries) throw new ZipImportError('Select at most 600 files.');
+  const rawPaths = files.map((file) =>
+    (folder ? file.webkitRelativePath || file.name : file.name).replace(/\\/g, '/'),
+  );
+  const resolvedPaths = folder ? stripCommonRootFolder(rawPaths) : rawPaths;
+
   const candidates: ImportCandidate[] = [];
   const warnings: string[] = [];
   const seen = new Set<string>();
   let ignored = 0;
   let total = 0;
-  for (const file of files) {
+
+  for (let index = 0; index < files.length; index += 1) {
+    const file = files[index];
+    const rawPath = resolvedPaths[index] ?? file.name;
     signal.throwIfAborted();
-    const path = (folder ? file.webkitRelativePath || file.name : file.name).replace(/\\/g, '/');
+    if (isIgnoredArchivePath(rawPath) || isUnsafeArchivePath(rawPath)) {
+      ignored += 1;
+      continue;
+    }
+    let path: string;
+    try {
+      path = normalizeProjectPath(rawPath);
+    } catch {
+      ignored += 1;
+      continue;
+    }
     const language = classifyExtension(path);
-    if (!language || isIgnoredArchivePath(path) || isUnsafeArchivePath(path)) {
+    if (!language) {
       ignored += 1;
       continue;
     }

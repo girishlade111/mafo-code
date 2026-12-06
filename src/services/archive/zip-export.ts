@@ -1,11 +1,41 @@
 import JSZip from 'jszip';
 import type { ProjectWorkspace } from '@/types';
-import { orderedProjectFiles } from '@/services/project/virtual-filesystem';
+import {
+  isLegacyThreeFileWorkspace,
+  LEGACY_FILE_IDS,
+  orderedProjectFiles,
+} from '@/services/project/virtual-filesystem';
+import { buildExportHtml } from '@/services/runtime/document-builder';
+
+function hasLocalStyleLink(html: string): boolean {
+  return /<link\b[^>]*rel\s*=\s*(?:"[^"]*\bstylesheet\b[^"]*"|'[^']*\bstylesheet\b[^']*')[^>]*>/i.test(
+    html,
+  );
+}
+
+function hasLocalScriptTag(html: string): boolean {
+  return /<script\b[^>]*\bsrc\s*=/i.test(html);
+}
 
 export function buildExportFiles(workspace: ProjectWorkspace): Record<string, string> {
   const files: Record<string, string> = {};
+  const legacyThreeFile = isLegacyThreeFileWorkspace(workspace);
+  const legacyCss = workspace.files[LEGACY_FILE_IDS.css]?.content ?? '';
+  const legacyJs = workspace.files[LEGACY_FILE_IDS.js]?.content ?? '';
+
   for (const file of orderedProjectFiles(workspace)) {
-    files[file.path] = file.content;
+    if (
+      legacyThreeFile &&
+      file.id === LEGACY_FILE_IDS.html &&
+      file.path === 'index.html' &&
+      typeof DOMParser !== 'undefined' &&
+      ((legacyCss.trim() && !hasLocalStyleLink(file.content)) ||
+        (legacyJs.trim() && !hasLocalScriptTag(file.content)))
+    ) {
+      files[file.path] = buildExportHtml(file.content);
+    } else {
+      files[file.path] = file.content;
+    }
   }
   return files;
 }

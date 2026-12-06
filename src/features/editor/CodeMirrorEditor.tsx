@@ -1,5 +1,8 @@
 import { useEffect, useRef } from 'react';
+import type { Extension } from '@codemirror/state';
+import type { EditorView as EditorViewType, ViewUpdate } from '@codemirror/view';
 import type { NavigationRequest, ProjectLanguage, ThemeName } from '@/types';
+import { useEditorStore } from '@/stores/editor-store';
 
 interface CodeMirrorEditorProps {
   file: string;
@@ -11,13 +14,11 @@ interface CodeMirrorEditorProps {
   wordWrap: boolean;
   lineNumbers: boolean;
   navigation: NavigationRequest | null;
-  onChange: (value: string) => void;
+  onChange: (fileId: string, value: string) => void;
   onCursorChange: (line: number, column: number) => void;
 }
 
-type EditorViewInstance = import('@codemirror/view').EditorView;
-
-const LANGUAGE_LOADERS: Record<ProjectLanguage, () => Promise<import('@codemirror/state').Extension>> = {
+const LANGUAGE_LOADERS: Record<ProjectLanguage, () => Promise<Extension>> = {
   html: () => import('@codemirror/lang-html').then((module) => module.html()),
   css: () => import('@codemirror/lang-css').then((module) => module.css()),
   javascript: () =>
@@ -40,22 +41,25 @@ export function CodeMirrorEditor({
   onCursorChange,
 }: CodeMirrorEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const viewRef = useRef<EditorViewInstance | null>(null);
+  const viewRef = useRef<EditorViewType | null>(null);
+  const activeFileRef = useRef(file);
   const onChangeRef = useRef(onChange);
   const onCursorRef = useRef(onCursorChange);
   const valueRef = useRef(value);
 
+  activeFileRef.current = file;
   onChangeRef.current = onChange;
   onCursorRef.current = onCursorChange;
   valueRef.current = value;
 
   useEffect(() => {
     let cancelled = false;
+    const targetFileId = file;
     const host = hostRef.current;
     if (!host) return undefined;
 
     (async () => {
-      const [{ EditorView, basicSetup }, { EditorState, Compartment }, language] =
+      const [{ EditorView, basicSetup }, { EditorState, Compartment }, languageExtension] =
         await Promise.all([
           import('@codemirror/view').then(async (view) => ({
             EditorView: view.EditorView,
@@ -117,42 +121,64 @@ export function CodeMirrorEditor({
               { dark: false },
             );
 
+      const savedCursor = useEditorStore.getState().mobileCursor[targetFileId];
+      const docText = valueRef.current;
+      let initialAnchor = 0;
+      if (savedCursor) {
+        const lines = docText.split('\n');
+        const clampedLine = Math.min(Math.max(1, savedCursor.line), lines.length);
+        let offset = 0;
+        for (let i = 0; i < clampedLine - 1; i += 1) {
+          offset += lines[i].length + 1;
+        }
+        const lineLen = lines[clampedLine - 1]?.length ?? 0;
+        initialAnchor = offset + Math.min(lineLen, Math.max(0, savedCursor.column - 1));
+      }
+
+      const extensions: Extension[] = [
+        basicSetup,
+        languageCompartment.of(languageExtension),
+        themeCompartment.of(themeExtension),
+        EditorView.updateListener.of((update: ViewUpdate) => {
+          if (cancelled || activeFileRef.current !== targetFileId) return;
+          if (update.docChanged) {
+            onChangeRef.current(targetFileId, update.state.doc.toString());
+          }
+          if (update.selectionSet || update.docChanged) {
+            const head = update.state.selection.main.head;
+            const line = update.state.doc.lineAt(head);
+            onCursorRef.current(line.number, head - line.from + 1);
+          }
+        }),
+        EditorView.theme({
+          '&': { fontSize: `${fontSize}px` },
+          '.cm-scroller': {
+            fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
+            lineHeight: '1.55',
+          },
+          '.cm-content': {
+            padding: '8px 0',
+          },
+          '.cm-gutters': { display: lineNumbers ? 'flex' : 'none' },
+          '.cm-line': { padding: '0 10px' },
+        }),
+        EditorState.tabSize.of(tabSize),
+      ];
+      if (wordWrap) {
+        extensions.push(EditorView.lineWrapping);
+      }
+
       const state = EditorState.create({
-        doc: valueRef.current,
-        extensions: [
-          basicSetup,
-          languageCompartment.of(language),
-          themeCompartment.of(themeExtension),
-          EditorView.updateListener.of((update) => {
-            if (update.docChanged) {
-              onChangeRef.current(update.state.doc.toString());
-            }
-            if (update.selectionSet || update.docChanged) {
-              const head = update.state.selection.main.head;
-              const line = update.state.doc.lineAt(head);
-              onCursorRef.current(line.number, head - line.from + 1);
-            }
-          }),
-          EditorView.theme({
-            '&': { fontSize: `${fontSize}px` },
-            '.cm-scroller': {
-              fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
-              lineHeight: '1.55',
-            },
-            '.cm-content': {
-              padding: '8px 0',
-              whiteSpace: wordWrap ? 'pre-wrap' : 'pre',
-            },
-            '.cm-gutters': { display: lineNumbers ? 'flex' : 'none' },
-            '.cm-line': { padding: '0 10px' },
-          }),
-          EditorState.tabSize.of(tabSize),
-          EditorView.lineWrapping,
-        ],
+        doc: docText,
+        selection: { anchor: initialAnchor },
+        extensions,
       });
 
       const view = new EditorView({ state, parent: host });
       viewRef.current = view;
+      const head = view.state.selection.main.head;
+      const line = view.state.doc.lineAt(head);
+      onCursorRef.current(line.number, head - line.from + 1);
     })().catch(() => {
       if (!host) return;
       host.innerHTML =
@@ -164,18 +190,17 @@ export function CodeMirrorEditor({
       viewRef.current?.destroy();
       viewRef.current = null;
     };
-    // Editor is recreated only when the file, language, theme, or display options change.
   }, [file, language, theme, fontSize, tabSize, wordWrap, lineNumbers]);
 
   useEffect(() => {
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || activeFileRef.current !== file) return;
     const current = view.state.doc.toString();
     if (current === value) return;
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: value },
     });
-  }, [value]);
+  }, [file, value]);
 
   useEffect(() => {
     const view = viewRef.current;

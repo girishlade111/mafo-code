@@ -42,6 +42,11 @@ export function configureMonaco(): void {
   monaco.languages.css.cssDefaults.setOptions({
     validate: true,
   });
+  monaco.languages.json.jsonDefaults.setDiagnosticsOptions({
+    validate: true,
+    allowComments: false,
+    trailingCommas: 'error',
+  });
 
   defineThemes();
 }
