@@ -28,4 +28,4 @@ export const PREVIEW_DEBOUNCE_LIMITS = {
   step: 50,
 } as const;
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';

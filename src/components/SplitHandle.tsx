@@ -24,12 +24,14 @@ export function SplitHandle({
   step = 16,
 }: SplitHandleProps) {
   const [dragging, setDragging] = useState(false);
+  const draggingRef = useRef(false);
   const startRef = useRef({ position: 0, value });
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
+    draggingRef.current = true;
     startRef.current = {
       position: orientation === 'horizontal' ? event.clientY : event.clientX,
       value,
@@ -38,7 +40,7 @@ export function SplitHandle({
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragging) return;
+    if (!draggingRef.current) return;
     if (orientation === 'horizontal') {
       const delta = startRef.current.position - event.clientY;
       onChange(clamp(startRef.current.value + delta, min, max));
@@ -53,6 +55,7 @@ export function SplitHandle({
   };
 
   const finish = (event: ReactPointerEvent<HTMLDivElement>) => {
+    draggingRef.current = false;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }

@@ -116,10 +116,10 @@ export function StatusBar({ onOpenShortcuts, onOpenProjects }: StatusBarProps) {
         <span className="statusbar__separator statusbar__item--optional" aria-hidden="true" />
         <span
           className="statusbar__item statusbar__item--secondary statusbar__item--optional"
-          title={import.meta.env.DEV ? 'Runtime: Phase 03D dev' : undefined}
+          title={import.meta.env.DEV ? 'Runtime: Phase 03E dev' : `Code Compiler v${APP_VERSION}`}
         >
           v{APP_VERSION}
-          {import.meta.env.DEV ? ' (03D)' : ''}
+          {import.meta.env.DEV ? ' (03E)' : ''}
         </span>
       </div>
     </footer>
