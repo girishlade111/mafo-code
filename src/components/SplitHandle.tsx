@@ -27,6 +27,7 @@ export function SplitHandle({
   const handleRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
   const pointerIdRef = useRef<number | null>(null);
+  const cleanupWindowRef = useRef<(() => void) | null>(null);
   const startRef = useRef({ position: 0, value });
   const latestRef = useRef({ orientation, min, max, onChange });
   latestRef.current = { orientation, min, max, onChange };
@@ -50,6 +51,8 @@ export function SplitHandle({
   const stopDrag = useCallback((restoreInitial = false) => {
     if (!draggingRef.current) return;
     draggingRef.current = false;
+    cleanupWindowRef.current?.();
+    cleanupWindowRef.current = null;
     const el = handleRef.current;
     const pointerId = pointerIdRef.current;
     pointerIdRef.current = null;
@@ -70,8 +73,17 @@ export function SplitHandle({
     }
   }, []);
 
-  useEffect(() => {
-    if (!dragging) return undefined;
+  useEffect(
+    () => () => {
+      cleanupWindowRef.current?.();
+      cleanupWindowRef.current = null;
+      document.body.classList.remove('is-split-dragging');
+    },
+    [],
+  );
+
+  const attachWindowListeners = () => {
+    cleanupWindowRef.current?.();
     const onWindowMove = (event: PointerEvent) => {
       applyPosition(event.clientX, event.clientY);
     };
@@ -95,21 +107,14 @@ export function SplitHandle({
     window.addEventListener('pointercancel', onWindowCancel);
     window.addEventListener('blur', onWindowBlur);
     window.addEventListener('keydown', onWindowKeyDown, true);
-    return () => {
+    cleanupWindowRef.current = () => {
       window.removeEventListener('pointermove', onWindowMove);
       window.removeEventListener('pointerup', onWindowUp);
       window.removeEventListener('pointercancel', onWindowCancel);
       window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('keydown', onWindowKeyDown, true);
     };
-  }, [dragging, applyPosition, stopDrag]);
-
-  useEffect(
-    () => () => {
-      document.body.classList.remove('is-split-dragging');
-    },
-    [],
-  );
+  };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -120,6 +125,7 @@ export function SplitHandle({
       position: orientation === 'horizontal' ? event.clientY : event.clientX,
       value,
     };
+    attachWindowListeners();
     document.body.classList.add('is-split-dragging');
     setDragging(true);
     try {
