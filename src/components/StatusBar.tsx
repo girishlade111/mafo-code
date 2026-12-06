@@ -114,8 +114,12 @@ export function StatusBar({ onOpenShortcuts, onOpenProjects }: StatusBarProps) {
           Shortcuts
         </button>
         <span className="statusbar__separator statusbar__item--optional" aria-hidden="true" />
-        <span className="statusbar__item statusbar__item--secondary statusbar__item--optional">
+        <span
+          className="statusbar__item statusbar__item--secondary statusbar__item--optional"
+          title={import.meta.env.DEV ? 'Runtime: Phase 03C.1 dev' : undefined}
+        >
           v{APP_VERSION}
+          {import.meta.env.DEV ? ' (03C.1)' : ''}
         </span>
       </div>
     </footer>

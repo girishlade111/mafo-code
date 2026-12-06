@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import type { LogEntry, PreviewStatus, Problem, ProjectFile } from '@/types';
+import type { LogEntry, PreviewStatus, Problem } from '@/types';
 import {
   buildMissingPageDocument,
   composePreviewDocument,
@@ -8,6 +8,10 @@ import {
 import { parseRuntimeMessage } from '@/services/runtime/bridge-validation';
 import { resolveBundleChange } from '@/services/runtime/preview-update';
 import { runtimeAssetRegistry } from '@/services/runtime/asset-registry';
+import {
+  classifiedErrorToProblem,
+  classifyRuntimeError,
+} from '@/services/runtime/error-classification';
 import { getAssetBlob } from '@/services/storage/asset-repository';
 import { readBlobArrayBuffer } from '@/utils/blob';
 import { resolveProjectReference } from '@/services/project/project-paths';
@@ -25,28 +29,6 @@ interface PreviewEngine {
   onIframeLoad: () => void;
 }
 
-function runtimeProblem(
-  fileId: string | null,
-  message: string,
-  detail: string,
-  line?: number,
-  column?: number,
-  approximateLocation = false,
-): Problem {
-  return {
-    id: `runtime:${createId('problem')}`,
-    severity: 'error',
-    origin: 'runtime',
-    sourceLabel: 'Runtime',
-    file: fileId,
-    line,
-    column,
-    message,
-    detail: detail || undefined,
-    approximateLocation,
-  };
-}
-
 function missingResourceProblem(
   item: MissingResourceDiagnostic,
   referencingFileId: string | null,
@@ -55,27 +37,12 @@ function missingResourceProblem(
     id: `resource:${item.referencingFile}:${item.missingPath}`,
     severity: 'warning',
     origin: 'resource',
+    sourceCategory: 'project-resource',
     sourceLabel: item.kind === 'css' ? 'Stylesheet' : item.kind === 'js' ? 'Script' : 'Asset',
     file: referencingFileId,
     message: `Missing ${item.kind} resource: ${item.missingPath}`,
     detail: `Referenced from ${item.referencingFile}`,
   };
-}
-
-function resolveErrorFileId(
-  filename: string,
-  files: Record<string, ProjectFile>,
-  fallbackFileId: string | null,
-): { fileId: string | null; approximate: boolean } {
-  if (filename) {
-    const cleaned = filename.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\.\//, '');
-    for (const file of Object.values(files)) {
-      if (file.path === filename || file.path === cleaned) {
-        return { fileId: file.id, approximate: false };
-      }
-    }
-  }
-  return { fileId: fallbackFileId, approximate: true };
 }
 
 export function usePreviewEngine(): PreviewEngine {
@@ -103,13 +70,19 @@ export function usePreviewEngine(): PreviewEngine {
   const keepLogsRef = useRef(keepLogs);
   const cssTimeoutRef = useRef<number | null>(null);
   const recoveryAttemptsRef = useRef(0);
+  const navigationGenerationRef = useRef(0);
   const pendingStatusRef = useRef<PreviewStatus>('live');
 
   keepLogsRef.current = keepLogs;
 
-  const loadDocument = useCallback(() => {
+  const loadDocument = useCallback((options?: { resetRecovery?: boolean }) => {
     const iframe = iframeRef.current;
     if (!iframe) return;
+
+    if (options?.resetRecovery !== false) {
+      recoveryAttemptsRef.current = 0;
+    }
+    navigationGenerationRef.current += 1;
 
     if (cssTimeoutRef.current !== null) {
       window.clearTimeout(cssTimeoutRef.current);
@@ -227,7 +200,6 @@ export function usePreviewEngine(): PreviewEngine {
       lastBundleRef.current = bundle;
       lastProjectIdRef.current = ws.id;
       lastMissingKeyRef.current = missing ? `${missing.fromPath}->${missing.requestedPath}` : null;
-      recoveryAttemptsRef.current = 0;
     } catch (error) {
       useRuntimeStore.getState().setStatus('error');
       useRuntimeStore
@@ -279,6 +251,10 @@ export function usePreviewEngine(): PreviewEngine {
 
   const recoverEscapedNavigation = useCallback(
     (reason: string) => {
+      if (probeTimerRef.current !== null) {
+        window.clearTimeout(probeTimerRef.current);
+        probeTimerRef.current = null;
+      }
       if (recoveryAttemptsRef.current >= 2) {
         useRuntimeStore.getState().setStatus('error');
         useRuntimeStore.getState().setLastError(reason);
@@ -291,20 +267,23 @@ export function usePreviewEngine(): PreviewEngine {
         id: `escape:${revisionRef.current}:${recoveryAttemptsRef.current}`,
         severity: 'warning',
         origin: 'runtime',
+        sourceCategory: 'sandbox-compatibility',
         sourceLabel: 'Navigation',
         file: useWorkspaceStore.getState().previewBundle.activeWebsitePageId,
         message: reason,
       });
-      loadDocument();
+      loadDocument({ resetRecovery: false });
     },
     [loadDocument],
   );
 
   const onIframeLoad = useCallback(() => {
-    if (readyRef.current) return;
+    if (!instanceIdRef.current || readyRef.current) return;
     if (probeTimerRef.current !== null) window.clearTimeout(probeTimerRef.current);
     const expectedInstance = instanceIdRef.current;
     const expectedRevision = revisionRef.current;
+    const expectedGeneration = navigationGenerationRef.current;
+    const expectedProjectId = projectIdRef.current;
     const iframe = iframeRef.current;
     try {
       iframe?.contentWindow?.postMessage(
@@ -319,7 +298,9 @@ export function usePreviewEngine(): PreviewEngine {
       if (
         readyRef.current ||
         instanceIdRef.current !== expectedInstance ||
-        revisionRef.current !== expectedRevision
+        revisionRef.current !== expectedRevision ||
+        navigationGenerationRef.current !== expectedGeneration ||
+        projectIdRef.current !== expectedProjectId
       ) {
         return;
       }
@@ -362,7 +343,6 @@ export function usePreviewEngine(): PreviewEngine {
 
       const runtime = useRuntimeStore.getState();
       const diagnostics = useDiagnosticsStore.getState();
-      const scriptFileId = wsState.previewBundle.scriptFileId;
 
       switch (message.type) {
         case 'console': {
@@ -381,51 +361,72 @@ export function usePreviewEngine(): PreviewEngine {
           break;
         case 'runtime-error': {
           const { message: text, filename, stack, lineno, colno } = message.payload;
-          const resolved = resolveErrorFileId(filename, wsState.workspace.files, scriptFileId);
+          const classified = classifyRuntimeError({
+            message: text,
+            filename,
+            lineno,
+            colno,
+            stack,
+            files: wsState.workspace.files,
+            activePageId: wsState.previewBundle.activeWebsitePageId,
+          });
           runtime.addLog({
             id: createId('log'),
-            level: 'error',
-            args: [{ text: `Uncaught ${text}`, detail: stack || undefined }],
+            level: classified.fatalToPreview ? 'error' : 'warn',
+            args: [{ text: classified.fatalToPreview ? `Uncaught ${text}` : classified.message, detail: classified.detail || undefined }],
             timestamp: Date.now(),
-            origin: 'user',
-            stack: stack || undefined,
+            origin: classified.category === 'browser-extension' ? 'system' : 'user',
+            stack: classified.detail || undefined,
           });
-          diagnostics.addRuntimeProblem(
-            runtimeProblem(
-              resolved.fileId,
-              text,
-              stack || '',
-              lineno || undefined,
-              colno || undefined,
-              resolved.approximate,
-            ),
-          );
-          runtime.setStatus('error');
-          runtime.setLastError(text);
+          diagnostics.addRuntimeProblem(classifiedErrorToProblem(classified));
+          if (classified.fatalToPreview) {
+            runtime.setStatus('error');
+            runtime.setLastError(classified.message);
+          } else if (runtime.status === 'live') {
+            runtime.setStatus('warning');
+          }
           break;
         }
         case 'promise-rejection': {
           const { message: text, stack } = message.payload;
+          const classified = classifyRuntimeError({
+            message: text,
+            stack,
+            files: wsState.workspace.files,
+            activePageId: wsState.previewBundle.activeWebsitePageId,
+            isPromiseRejection: true,
+          });
           runtime.addLog({
             id: createId('log'),
-            level: 'error',
-            args: [{ text: `Unhandled promise rejection: ${text}`, detail: stack || undefined }],
+            level: classified.fatalToPreview ? 'error' : 'warn',
+            args: [{ text: classified.message, detail: classified.detail || undefined }],
             timestamp: Date.now(),
-            origin: 'user',
-            stack: stack || undefined,
+            origin: classified.category === 'browser-extension' ? 'system' : 'user',
+            stack: classified.detail || undefined,
           });
-          diagnostics.addRuntimeProblem(
-            runtimeProblem(
-              scriptFileId,
-              `Unhandled promise rejection: ${text}`,
-              stack,
-              undefined,
-              undefined,
-              true,
-            ),
+          diagnostics.addRuntimeProblem(classifiedErrorToProblem(classified));
+          if (classified.fatalToPreview) {
+            runtime.setStatus('error');
+            runtime.setLastError(classified.message);
+          } else if (runtime.status === 'live') {
+            runtime.setStatus('warning');
+          }
+          break;
+        }
+        case 'missing-resource': {
+          const problem = missingResourceProblem(
+            {
+              referencingFile: wsState.previewBundle.activeWebsitePagePath ?? 'index.html',
+              missingPath: message.payload.path,
+              kind: 'asset',
+            },
+            wsState.previewBundle.activeWebsitePageId,
           );
-          runtime.setStatus('error');
-          runtime.setLastError(`Unhandled promise rejection: ${text}`);
+          diagnostics.addRuntimeProblem(problem);
+          runtime.addSystemLog(problem.message, 'warn');
+          if (runtime.status === 'live') {
+            runtime.setStatus('warning');
+          }
           break;
         }
         case 'resource-error': {
@@ -433,6 +434,7 @@ export function usePreviewEngine(): PreviewEngine {
             id: `resource:${createId('problem')}`,
             severity: 'warning',
             origin: 'resource',
+            sourceCategory: 'project-resource',
             sourceLabel: 'Resource',
             file: wsState.previewBundle.activeWebsitePageId,
             message: `${message.payload.message} (${message.payload.tag})`,
