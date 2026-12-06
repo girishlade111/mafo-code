@@ -2261,6 +2261,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
 
   deleteProject: async (projectId) => {
     deletedProjectIds.add(projectId);
+    pendingAssetOps.delete(projectId);
     cancelPendingAutosave(projectId);
     runtimeAssetRegistry.cleanupProject(projectId);
     await deleteProjectRecord(projectId);
@@ -2322,6 +2323,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     if (state.activeProject) {
       deletedProjectIds.add(state.activeProject.id);
     }
+    pendingAssetOps.clear();
     cancelPendingAutosave();
     runtimeAssetRegistry.disposeAll();
     await deleteAllProjectRecords();
@@ -2359,7 +2361,8 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     const projectId = state.activeProject?.id ?? state.workspace.id ?? WORKSPACE_RECORD_ID;
     deletedProjectIds.delete(projectId);
     runtimeAssetRegistry.cleanupProject(projectId);
-    await replaceProjectAssets(projectId, []);
+    clearMemoryAssets(projectId);
+    stagePendingAssetOps(projectId, { replaceAll: true, put: [] });
     const fresh = createDefaultWorkspace(Date.now(), projectId);
     const nextProject = state.activeProject
       ? syncActiveProjectMeta(state.activeProject, fresh, {})
@@ -2423,13 +2426,15 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     };
 
     try {
-      await saveProjectAssetRecords(assetRecords);
       const saved = await saveProject(nextProject, cloned, assetMetas, {
         updateLastOpened: true,
         requireExisting: false,
+        assetMutations: assetRecords.length > 0 ? { put: assetRecords } : undefined,
       });
-      if (oldProjectId) {
+      if (oldProjectId && oldProjectId !== newProjectId) {
         runtimeAssetRegistry.cleanupProject(oldProjectId);
+        clearMemoryAssets(oldProjectId);
+        pendingAssetOps.delete(oldProjectId);
       }
       deletedProjectIds.delete(newProjectId);
       setActiveProjectIdPref(saved.id);
@@ -2458,6 +2463,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     const targetId = state.activeProject?.id ?? state.saveConflict?.projectId;
     if (!targetId) return { ok: false, error: 'No active project to reload.' };
     cancelPendingAutosave(targetId);
+    pendingAssetOps.delete(targetId);
+    runtimeAssetRegistry.cleanupProject(targetId);
+    clearMemoryAssets(targetId);
     const result = await loadProject(targetId);
     if (result.status !== 'found') {
       return {
@@ -2494,116 +2502,126 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   },
 
   saveNow: async (options) => {
-    const state = get();
-    const targetProjectId = options?.projectId ?? state.workspace.id;
-    if (!targetProjectId || !state.activeProject) return false;
+    const initial = get();
+    const targetProjectId = options?.projectId ?? initial.workspace.id;
+    if (!targetProjectId || !initial.activeProject) return false;
     if (deletedProjectIds.has(targetProjectId)) return false;
-    if (state.workspace.id !== targetProjectId) return false;
-    if (!options?.explicit && state.saveConflict && !options?.forceOverwrite) {
-      return false;
-    }
-    if (!state.persistenceEnabled && !options?.explicit) {
-      return false;
-    }
+    if (initial.workspace.id !== targetProjectId) return false;
 
-    const token = (inFlightSaves.get(targetProjectId) ?? 0) + 1;
-    inFlightSaves.set(targetProjectId, token);
-
-    const workspaceSnapshot = cloneWorkspace(state.workspace);
-    const projectSnapshot = { ...state.activeProject };
-    const assetMetas = Object.values(state.assets);
-    const expectedUpdatedAt = options?.forceOverwrite ? null : state.lastSavedAt;
-    const requireExisting = !options?.forceOverwrite && state.lastSavedAt !== null;
-
-    set({ saveStatus: 'saving', saveError: null, saveErrorKind: null });
-
-    try {
-      const savedProject = await saveProject(projectSnapshot, workspaceSnapshot, assetMetas, {
-        updateLastOpened: false,
-        requireExisting,
-        expectedUpdatedAt,
-        forceOverwrite: options?.forceOverwrite,
-      });
-
-      // Verify project was not deleted or switched while save was in flight.
-      const latest = get();
-      if (
-        deletedProjectIds.has(targetProjectId) ||
-        latest.workspace.id !== targetProjectId ||
-        inFlightSaves.get(targetProjectId) !== token
-      ) {
-        return true;
-      }
-
-      const projects = await listProjects();
-      const postCheck = get();
-      if (deletedProjectIds.has(targetProjectId) || postCheck.workspace.id !== targetProjectId) {
-        return true;
-      }
-
-      set({
-        activeProject: savedProject,
-        projects,
-        saveStatus: 'saved',
-        lastSavedAt: savedProject.updatedAt,
-        persistenceEnabled: true,
-        saveError: null,
-        saveErrorKind: null,
-        saveConflict: null,
-      });
-      broadcastTabSync({
-        type: 'project-saved',
-        projectId: targetProjectId,
-        updatedAt: savedProject.updatedAt,
-      });
-      return true;
-    } catch (error) {
-      const latest = get();
-      if (deletedProjectIds.has(targetProjectId) || latest.workspace.id !== targetProjectId) {
+    return enqueueProjectWrite(targetProjectId, async () => {
+      const state = get();
+      if (!state.activeProject) return false;
+      if (deletedProjectIds.has(targetProjectId)) return false;
+      if (state.workspace.id !== targetProjectId) return false;
+      if (!options?.explicit && state.saveConflict && !options?.forceOverwrite) {
         return false;
       }
-      if (error instanceof ProjectStorageConflictError) {
-        cancelPendingAutosave(targetProjectId);
-        if (error.kind === 'deleted') {
-          deletedProjectIds.add(targetProjectId);
-          set({
-            persistenceEnabled: false,
-            saveStatus: 'error',
-            saveError: error.message,
-            saveErrorKind: null,
-            saveConflict: {
-              kind: 'deleted',
-              projectId: targetProjectId,
-              projectName: projectSnapshot.name,
-              message: error.message,
-            },
-          });
-        } else {
-          set({
-            saveStatus: 'error',
-            saveError: error.message,
-            saveErrorKind: null,
-            saveConflict: {
-              kind: 'stale',
-              projectId: targetProjectId,
-              projectName: projectSnapshot.name,
-              message: error.message,
-              remoteUpdatedAt: error.remoteUpdatedAt,
-            },
-          });
+      if (!state.persistenceEnabled && !options?.explicit) {
+        return false;
+      }
+
+      const token = (inFlightSaves.get(targetProjectId) ?? 0) + 1;
+      inFlightSaves.set(targetProjectId, token);
+
+      const workspaceSnapshot = cloneWorkspace(state.workspace);
+      const projectSnapshot = { ...state.activeProject };
+      const assetMetas = Object.values(state.assets);
+      const expectedUpdatedAt = options?.forceOverwrite ? null : state.lastSavedAt;
+      const requireExisting = !options?.forceOverwrite && state.lastSavedAt !== null;
+      const pendingMutations = consumePendingAssetMutations(targetProjectId);
+
+      set({ saveStatus: 'saving', saveError: null, saveErrorKind: null });
+
+      try {
+        const savedProject = await saveProject(projectSnapshot, workspaceSnapshot, assetMetas, {
+          updateLastOpened: false,
+          requireExisting,
+          expectedUpdatedAt,
+          forceOverwrite: options?.forceOverwrite,
+          assetMutations: pendingMutations,
+        });
+
+        // Verify project was not deleted or switched while save was in flight.
+        const latest = get();
+        if (
+          deletedProjectIds.has(targetProjectId) ||
+          latest.workspace.id !== targetProjectId ||
+          inFlightSaves.get(targetProjectId) !== token
+        ) {
+          return true;
         }
-        void get().refreshProjects();
-        notify('warning', error.message);
+
+        pendingAssetOps.delete(targetProjectId);
+        const projects = await listProjects();
+        const postCheck = get();
+        if (deletedProjectIds.has(targetProjectId) || postCheck.workspace.id !== targetProjectId) {
+          return true;
+        }
+
+        set({
+          activeProject: savedProject,
+          projects,
+          saveStatus: 'saved',
+          lastSavedAt: savedProject.updatedAt,
+          persistenceEnabled: true,
+          saveError: null,
+          saveErrorKind: null,
+          saveConflict: null,
+        });
+        broadcastTabSync({
+          type: 'project-saved',
+          projectId: targetProjectId,
+          updatedAt: savedProject.updatedAt,
+        });
+        return true;
+      } catch (error) {
+        const latest = get();
+        if (deletedProjectIds.has(targetProjectId) || latest.workspace.id !== targetProjectId) {
+          return false;
+        }
+        if (error instanceof ProjectStorageConflictError) {
+          cancelPendingAutosave(targetProjectId);
+          if (error.kind === 'deleted') {
+            deletedProjectIds.add(targetProjectId);
+            set({
+              persistenceEnabled: false,
+              saveStatus: 'error',
+              saveError: error.message,
+              saveErrorKind: null,
+              saveConflict: {
+                kind: 'deleted',
+                projectId: targetProjectId,
+                projectName: projectSnapshot.name,
+                message: error.message,
+              },
+            });
+          } else {
+            set({
+              saveStatus: 'error',
+              saveError: error.message,
+              saveErrorKind: null,
+              saveConflict: {
+                kind: 'stale',
+                projectId: targetProjectId,
+                projectName: projectSnapshot.name,
+                message: error.message,
+                remoteUpdatedAt: error.remoteUpdatedAt,
+              },
+            });
+          }
+          void get().refreshProjects();
+          notify('warning', error.message);
+          return false;
+        }
+        const kind = classifyStorageError(error);
+        set({
+          saveStatus: kind === 'security' || kind === 'unavailable' ? 'unavailable' : 'error',
+          saveError: describeStorageError(error),
+          saveErrorKind: kind,
+        });
         return false;
       }
-      const kind = classifyStorageError(error);
-      set({
-        saveStatus: kind === 'security' || kind === 'unavailable' ? 'unavailable' : 'error',
-        saveError: describeStorageError(error),
-        saveErrorKind: kind,
-      });
-      return false;
-    }
+    });
   },
 }));
 

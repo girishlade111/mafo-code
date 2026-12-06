@@ -342,6 +342,8 @@ function AssetsSession({ onClose }: { onClose: () => void }) {
       await deleteAsset(asset.id);
       requestRestart();
       notify('info', `Deleted asset ${asset.path}.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not delete asset.');
     } finally {
       setBusy(false);
     }
