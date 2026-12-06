@@ -160,7 +160,6 @@ export function CodeMirrorEditor({
       viewRef.current = null;
     };
     // Editor is recreated only when the file, theme, or display options change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file, theme, fontSize, tabSize, wordWrap, lineNumbers]);
 
   useEffect(() => {

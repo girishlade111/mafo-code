@@ -29,7 +29,6 @@ export function App() {
 
   const hydrated = useWorkspaceStore((state) => state.hydrated);
   const hydrate = useWorkspaceStore((state) => state.hydrate);
-  const saveNow = useWorkspaceStore((state) => state.saveNow);
   const resetSources = useWorkspaceStore((state) => state.resetSources);
   const persistenceEnabled = useWorkspaceStore((state) => state.persistenceEnabled);
   const saveError = useWorkspaceStore((state) => state.saveError);
