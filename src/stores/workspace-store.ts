@@ -4,6 +4,7 @@ import type {
   ImportApplyResult,
   ImportAssetCandidate,
   ImportCandidate,
+  PreviewMode,
   ProjectAssetMeta,
   ProjectAssetRecord,
   ProjectFile,
@@ -93,6 +94,7 @@ interface WorkspaceState {
   missingPageState: { requestedPath: string; fromPath: string } | null;
   currentQuery: string;
   currentHash: string;
+  previewMode: PreviewMode;
   hydrated: boolean;
   persistenceEnabled: boolean;
   saveStatus: SaveStatus;
@@ -113,6 +115,9 @@ interface WorkspaceState {
   deleteFile: (fileId: string) => boolean;
   selectFile: (fileId: string) => void;
   setActiveFile: (fileId: string) => void;
+  setPreviewMode: (mode: PreviewMode) => boolean;
+  openMarkdownDocument: (fileId: string) => boolean;
+  openWebsiteFromMarkdown: (fileId: string, options?: { query?: string; hash?: string }) => boolean;
   setEntryFile: (fileId: string) => boolean;
   setActiveWebsitePage: (fileId: string | null) => boolean;
   navigatePreview: (

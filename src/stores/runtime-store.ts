@@ -57,14 +57,54 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
     }),
 
   addLog: (entry) =>
-    set((state) => ({
-      logs: [...state.logs, entry].slice(-MAX_LOG_ENTRIES),
-    })),
+    set((state) => {
+      if (entry.level === 'warn' && entry.origin === 'system') {
+        const text = entry.args.map((a) => a.text).join(' ');
+        const matchIndex = state.logs.findIndex(
+          (item) =>
+            item.level === 'warn' &&
+            item.origin === 'system' &&
+            item.args.map((a) => a.text).join(' ') === text &&
+            (item.stack ?? '') === (entry.stack ?? ''),
+        );
+        if (matchIndex !== -1) {
+          const updated = [...state.logs];
+          const existing = updated[matchIndex];
+          updated[matchIndex] = {
+            ...existing,
+            timestamp: entry.timestamp,
+            repeatCount: (existing.repeatCount ?? 1) + 1,
+          };
+          return { logs: updated };
+        }
+      }
+      return { logs: [...state.logs, entry].slice(-MAX_LOG_ENTRIES) };
+    }),
 
   addSystemLog: (message, level = 'system') =>
-    set((state) => ({
-      logs: [...state.logs, systemEntry(message, level)].slice(-MAX_LOG_ENTRIES),
-    })),
+    set((state) => {
+      if (level === 'warn') {
+        const matchIndex = state.logs.findIndex(
+          (item) =>
+            item.level === 'warn' &&
+            item.origin === 'system' &&
+            item.args.length === 1 &&
+            item.args[0]?.text === message &&
+            !item.stack,
+        );
+        if (matchIndex !== -1) {
+          const updated = [...state.logs];
+          const existing = updated[matchIndex];
+          updated[matchIndex] = {
+            ...existing,
+            timestamp: Date.now(),
+            repeatCount: (existing.repeatCount ?? 1) + 1,
+          };
+          return { logs: updated };
+        }
+      }
+      return { logs: [...state.logs, systemEntry(message, level)].slice(-MAX_LOG_ENTRIES) };
+    }),
 
   clearLogs: () => set({ logs: [] }),
 
