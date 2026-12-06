@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { SplitHandle } from '@/components/SplitHandle';
 import { StatusBar } from '@/components/StatusBar';
 import { Toasts } from '@/components/Toasts';
@@ -9,6 +10,7 @@ import { DeveloperPanel } from '@/features/panel/DeveloperPanel';
 import { PreviewPanel } from '@/features/preview/PreviewPanel';
 import { useAutosave } from '@/hooks/useAutosave';
 import { useTheme } from '@/hooks/useTheme';
+import { exportProjectZip } from '@/services/archive/zip-export';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
@@ -55,6 +57,13 @@ export function App() {
   const resetWorkspace = useWorkspaceStore((state) => state.resetWorkspace);
   const persistenceEnabled = useWorkspaceStore((state) => state.persistenceEnabled);
   const saveError = useWorkspaceStore((state) => state.saveError);
+  const saveConflict = useWorkspaceStore((state) => state.saveConflict);
+  const dismissSaveConflict = useWorkspaceStore((state) => state.dismissSaveConflict);
+  const saveAsNewProject = useWorkspaceStore((state) => state.saveAsNewProject);
+  const reloadActiveProjectFromStorage = useWorkspaceStore(
+    (state) => state.reloadActiveProjectFromStorage,
+  );
+  const overwriteProjectConflict = useWorkspaceStore((state) => state.overwriteProjectConflict);
 
   const splitRatio = useSettingsStore((state) => state.splitRatio);
   const panelHeight = useSettingsStore((state) => state.panelHeight);
@@ -176,6 +185,84 @@ export function App() {
         onOpenImport={() => setDialog('import')}
         onRequestReset={() => setDialog('reset')}
       />
+
+      {saveConflict ? (
+        <div className="conflict-banner" role="alert" data-testid="save-conflict-banner">
+          <div className="conflict-banner__message">
+            <AlertTriangle size={14} strokeWidth={2} className="conflict-banner__icon" aria-hidden="true" />
+            <span>{saveConflict.message}</span>
+          </div>
+          <div className="conflict-banner__actions">
+            <button
+              type="button"
+              className="ui-button ui-button--bordered ui-button--small"
+              onClick={() => {
+                const ws = useWorkspaceStore.getState();
+                void exportProjectZip(
+                  ws.workspace,
+                  Object.values(ws.assets),
+                  saveConflict.projectName,
+                )
+                  .then((filename) => notify('success', `Exported ${filename}.`))
+                  .catch((error) =>
+                    notify(
+                      'error',
+                      error instanceof Error ? error.message : 'ZIP export failed.',
+                    ),
+                  );
+              }}
+            >
+              Export ZIP
+            </button>
+            <button
+              type="button"
+              className="ui-button ui-button--bordered ui-button--small"
+              onClick={() => {
+                void saveAsNewProject().then((res) => {
+                  if (res.ok) notify('success', 'Saved workspace as a new project.');
+                  else notify('error', res.error ?? 'Could not save as a new project.');
+                });
+              }}
+            >
+              Save as new project
+            </button>
+            {saveConflict.kind === 'stale' ? (
+              <>
+                <button
+                  type="button"
+                  className="ui-button ui-button--bordered ui-button--small"
+                  onClick={() => {
+                    void reloadActiveProjectFromStorage().then((res) => {
+                      if (res.ok) notify('info', 'Reloaded latest project from local storage.');
+                      else notify('error', res.error ?? 'Could not reload project.');
+                    });
+                  }}
+                >
+                  Reload latest
+                </button>
+                <button
+                  type="button"
+                  className="ui-button ui-button--danger ui-button--bordered ui-button--small"
+                  onClick={() => {
+                    void overwriteProjectConflict().then((ok) => {
+                      if (ok) notify('success', 'Saved local changes over previous version.');
+                    });
+                  }}
+                >
+                  Overwrite saved
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              className="ui-button ui-button--small"
+              onClick={dismissSaveConflict}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="workspace">
         <div

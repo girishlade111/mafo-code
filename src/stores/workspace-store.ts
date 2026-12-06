@@ -55,9 +55,11 @@ import {
   loadInitialProject,
   loadProject,
   markInitializedProjectsPref,
+  ProjectStorageConflictError,
   renameProjectRecord,
   saveProject,
   setActiveProjectIdPref,
+  type ProjectConflictKind,
 } from '@/services/storage/workspace-repository';
 import {
   deleteAssetRecord,
@@ -89,6 +91,20 @@ export function resetWorkspaceRuntimeGuards(): void {
   lastNotifiedRemoteSaveAt = 0;
 }
 
+const MAX_NAV_HISTORY = 200;
+
+function appendNavEntry(
+  history: VirtualNavigationEntry[],
+  entry: VirtualNavigationEntry,
+): { navigationHistory: VirtualNavigationEntry[]; navigationIndex: number } {
+  const next = [...history, entry];
+  const trimmed = next.length > MAX_NAV_HISTORY ? next.slice(next.length - MAX_NAV_HISTORY) : next;
+  return {
+    navigationHistory: trimmed,
+    navigationIndex: trimmed.length - 1,
+  };
+}
+
 export function handleRemoteTabMessage(message: TabSyncMessage): void {
   const state = useWorkspaceStore.getState();
   if (message.type === 'project-deleted') {
@@ -96,14 +112,22 @@ export function handleRemoteTabMessage(message: TabSyncMessage): void {
     cancelPendingAutosave(message.projectId);
     void state.refreshProjects();
     if (state.activeProject?.id === message.projectId) {
+      const msg =
+        'This project was deleted in another browser tab. Export a ZIP or save as a new project to keep your edits.';
       useWorkspaceStore.setState({
         persistenceEnabled: false,
         saveStatus: 'error',
-        saveError: 'This project was deleted in another browser tab. Export a ZIP or save as a new project to keep your edits.',
+        saveError: msg,
+        saveConflict: {
+          kind: 'deleted',
+          projectId: message.projectId,
+          projectName: state.activeProject.name,
+          message: msg,
+        },
       });
       notify(
         'warning',
-        'Current project was deleted in another browser tab. Export a ZIP to keep your work.',
+        'Current project was deleted in another browser tab. Export a ZIP or save as a new project to keep your work.',
       );
     }
     return;
@@ -114,13 +138,21 @@ export function handleRemoteTabMessage(message: TabSyncMessage): void {
     if (state.activeProject) deletedProjectIds.add(state.activeProject.id);
     cancelPendingAutosave();
     if (state.activeProject) {
+      const msg =
+        'Saved projects were cleared in another browser tab. Export a ZIP or save as a new project to keep this workspace.';
       useWorkspaceStore.setState({
         projects: [],
         persistenceEnabled: false,
         saveStatus: 'error',
-        saveError: 'Saved projects were cleared in another browser tab. Export a ZIP to keep this workspace.',
+        saveError: msg,
+        saveConflict: {
+          kind: 'deleted',
+          projectId: state.activeProject.id,
+          projectName: state.activeProject.name,
+          message: msg,
+        },
       });
-      notify('warning', 'Saved projects were cleared in another tab. Export a ZIP to keep this workspace.');
+      notify('warning', 'Saved projects were cleared in another tab. Export a ZIP or save as a new project.');
     } else {
       useWorkspaceStore.setState({ projects: [] });
     }
@@ -135,9 +167,26 @@ export function handleRemoteTabMessage(message: TabSyncMessage): void {
       message.updatedAt > lastNotifiedRemoteSaveAt
     ) {
       lastNotifiedRemoteSaveAt = message.updatedAt;
+      const hasLocalEdits = state.workspace.updatedAt > (state.lastSavedAt ?? 0);
+      if (hasLocalEdits) {
+        cancelPendingAutosave(message.projectId);
+        const msg =
+          'This project was updated in another browser tab while you have unsaved edits. Save as a new project, export a ZIP, reload latest, or overwrite.';
+        useWorkspaceStore.setState({
+          saveStatus: 'error',
+          saveError: msg,
+          saveConflict: {
+            kind: 'stale',
+            projectId: message.projectId,
+            projectName: state.activeProject.name,
+            message: msg,
+            remoteUpdatedAt: message.updatedAt,
+          },
+        });
+      }
       notify(
         'warning',
-        'This project was updated in another browser tab. Save or reopen to avoid overwriting newer edits.',
+        'This project was updated in another browser tab. Local edits were preserved to prevent overwriting newer changes.',
       );
     }
   }
@@ -164,7 +213,18 @@ interface WorkspaceState {
   saveError: string | null;
   saveErrorKind: StorageErrorKind | null;
   lastSavedAt: number | null;
+  saveConflict: {
+    kind: ProjectConflictKind;
+    projectId: string;
+    projectName: string;
+    message: string;
+    remoteUpdatedAt?: number;
+  } | null;
   hydrate: () => Promise<void>;
+  dismissSaveConflict: () => void;
+  saveAsNewProject: () => Promise<{ ok: boolean; error?: string }>;
+  reloadActiveProjectFromStorage: () => Promise<{ ok: boolean; error?: string }>;
+  overwriteProjectConflict: () => Promise<boolean>;
   refreshProjects: () => Promise<ProjectRecord[]>;
   getFileById: (fileId: string) => ProjectFile | null;
   getFileByPath: (path: string) => ProjectFile | null;
@@ -221,7 +281,7 @@ interface WorkspaceState {
   deleteAllProjects: () => Promise<boolean>;
   setWorkspace: (workspace: ProjectWorkspace) => void;
   resetWorkspace: () => Promise<void>;
-  saveNow: (options?: { explicit?: boolean; projectId?: string }) => Promise<boolean>;
+  saveNow: (options?: { explicit?: boolean; projectId?: string; forceOverwrite?: boolean }) => Promise<boolean>;
 }
 
 let hydrationPromise: Promise<void> | null = null;
@@ -338,6 +398,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   saveError: null,
   saveErrorKind: null,
   lastSavedAt: null,
+  saveConflict: null,
 
   hydrate: () => {
     if (!tabSyncUnsubscribe) {
@@ -685,13 +746,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         };
         const history = state.navigationHistory.slice(0, state.navigationIndex + 1);
         const top = history[history.length - 1];
-        if (!top || top.fileId !== file.id || top.missingRequestedPath) {
-          history.push(nextEntry);
-        }
+        const nav =
+          !top || top.fileId !== file.id || top.missingRequestedPath
+            ? appendNavEntry(history, nextEntry)
+            : { navigationHistory: history, navigationIndex: history.length - 1 };
         set({
           ...present(nextWorkspace, state.assets),
-          navigationHistory: history,
-          navigationIndex: history.length - 1,
+          ...nav,
           missingPageState: null,
           currentQuery: '',
           currentHash: '',
@@ -760,13 +821,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       hash: options?.hash ?? '',
     };
     const top = history[history.length - 1];
-    if (!top || top.fileId !== target.id || top.hash !== nextEntry.hash || top.missingRequestedPath) {
-      history.push(nextEntry);
-    }
+    const nav =
+      !top || top.fileId !== target.id || top.hash !== nextEntry.hash || top.missingRequestedPath
+        ? appendNavEntry(history, nextEntry)
+        : { navigationHistory: history, navigationIndex: history.length - 1 };
     set({
       ...present({ ...state.workspace, activeWebsitePageId: target.id }, state.assets),
-      navigationHistory: history,
-      navigationIndex: history.length - 1,
+      ...nav,
       missingPageState: null,
       currentQuery: nextEntry.query,
       currentHash: nextEntry.hash,
@@ -793,11 +854,10 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       updatedAt: Date.now(),
     };
     const history = state.navigationHistory.slice(0, state.navigationIndex + 1);
-    history.push({ fileId: file.id, path: file.path, query: '', hash: '' });
+    const nav = appendNavEntry(history, { fileId: file.id, path: file.path, query: '', hash: '' });
     set({
       ...present(next, state.assets),
-      navigationHistory: history,
-      navigationIndex: history.length - 1,
+      ...nav,
       missingPageState: null,
       currentQuery: '',
       currentHash: '',
@@ -816,13 +876,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     if (!file || file.language !== 'html') return false;
     const history = state.navigationHistory.slice(0, state.navigationIndex + 1);
     const top = history[history.length - 1];
-    if (!top || top.fileId !== file.id || top.missingRequestedPath) {
-      history.push({ fileId: file.id, path: file.path, query: '', hash: '' });
-    }
+    const nav =
+      !top || top.fileId !== file.id || top.missingRequestedPath
+        ? appendNavEntry(history, { fileId: file.id, path: file.path, query: '', hash: '' })
+        : { navigationHistory: history, navigationIndex: history.length - 1 };
     set({
       ...present({ ...state.workspace, activeWebsitePageId: fileId }, state.assets),
-      navigationHistory: history,
-      navigationIndex: history.length - 1,
+      ...nav,
       missingPageState: null,
       currentQuery: '',
       currentHash: '',
@@ -857,15 +917,14 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       const baseHistory = options?.replace
         ? state.navigationHistory.slice(0, Math.max(0, state.navigationIndex))
         : state.navigationHistory.slice(0, state.navigationIndex + 1);
-      baseHistory.push(nextEntry);
+      const nav = appendNavEntry(baseHistory, nextEntry);
       const nextWorkspace: ProjectWorkspace = {
         ...state.workspace,
         activeWebsitePageId: target.id,
       };
       set({
         ...present(nextWorkspace, state.assets),
-        navigationHistory: baseHistory,
-        navigationIndex: baseHistory.length - 1,
+        ...nav,
         missingPageState: null,
         currentQuery: resolved.query,
         currentHash: resolved.hash,
@@ -890,7 +949,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     const baseHistory = options?.replace
       ? state.navigationHistory.slice(0, Math.max(0, state.navigationIndex))
       : state.navigationHistory.slice(0, state.navigationIndex + 1);
-    baseHistory.push(nextEntry);
+    const nav = appendNavEntry(baseHistory, nextEntry);
 
     if (custom404) {
       const nextWorkspace: ProjectWorkspace = {
@@ -899,16 +958,14 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       };
       set({
         ...present(nextWorkspace, state.assets),
-        navigationHistory: baseHistory,
-        navigationIndex: baseHistory.length - 1,
+        ...nav,
         missingPageState: missingInfo,
         currentQuery: resolved.query,
         currentHash: resolved.hash,
       });
     } else {
       set({
-        navigationHistory: baseHistory,
-        navigationIndex: baseHistory.length - 1,
+        ...nav,
         missingPageState: missingInfo,
         currentQuery: resolved.query,
         currentHash: resolved.hash,
@@ -1588,6 +1645,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         saveError: null,
         saveErrorKind: null,
         lastSavedAt: saved.updatedAt,
+        saveConflict: null,
       });
       return { ok: true };
     } catch (error) {
@@ -1638,6 +1696,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       saveError: null,
       saveErrorKind: null,
       lastSavedAt: result.project.updatedAt,
+      saveConflict: null,
     });
     return { ok: true };
   },
@@ -1719,6 +1778,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       saveError: null,
       saveErrorKind: null,
       lastSavedAt: null,
+      saveConflict: null,
     });
     return true;
   },
@@ -1747,6 +1807,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       saveError: null,
       saveErrorKind: null,
       lastSavedAt: null,
+      saveConflict: null,
     });
     return true;
   },
@@ -1778,8 +1839,127 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       ...initialNavState(fresh),
       previewMode: 'website',
       saveStatus: state.persistenceEnabled ? 'saving' : state.saveStatus,
+      saveConflict: null,
     });
-    await get().saveNow({ explicit: true, projectId });
+    await get().saveNow({ explicit: true, projectId, forceOverwrite: true });
+  },
+
+  dismissSaveConflict: () => {
+    set({ saveConflict: null });
+  },
+
+  saveAsNewProject: async () => {
+    const state = get();
+    const now = Date.now();
+    const newProjectId = createId('proj');
+    const sourceName = state.activeProject?.name ?? state.saveConflict?.projectName ?? 'Recovered Project';
+    const nextName = `${sourceName} (Copy)`;
+    const cloned = cloneWorkspace(state.workspace);
+    cloned.id = newProjectId;
+    cloned.updatedAt = now;
+
+    const oldProjectId = state.activeProject?.id;
+    const assetRecords: ProjectAssetRecord[] = [];
+    const nextAssets: Record<string, ProjectAssetMeta> = {};
+    for (const meta of Object.values(state.assets)) {
+      const blob = await getAssetBlob(meta.id);
+      if (!blob) continue;
+      const newAssetId = createId('asset');
+      const rec: ProjectAssetRecord = {
+        ...meta,
+        id: newAssetId,
+        projectId: newProjectId,
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+        blob: blob.slice(0, blob.size, blob.type || meta.mimeType),
+      };
+      assetRecords.push(rec);
+      nextAssets[newAssetId] = stripAssetBlob(rec);
+    }
+
+    const assetMetas = Object.values(nextAssets);
+    const nextProject: ProjectRecord = {
+      id: newProjectId,
+      name: nextName,
+      createdAt: now,
+      updatedAt: now,
+      lastOpenedAt: now,
+      fileCount: cloned.fileOrder.length,
+      assetCount: assetMetas.length,
+      estimatedByteSize: estimateWorkspaceSourceBytes(cloned) + estimateAssetsBytes(assetMetas),
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+    };
+
+    try {
+      await saveProjectAssetRecords(assetRecords);
+      const saved = await saveProject(nextProject, cloned, assetMetas, {
+        updateLastOpened: true,
+        requireExisting: false,
+      });
+      if (oldProjectId) {
+        runtimeAssetRegistry.cleanupProject(oldProjectId);
+      }
+      deletedProjectIds.delete(newProjectId);
+      setActiveProjectIdPref(saved.id);
+      const projects = await listProjects();
+      set({
+        activeProject: saved,
+        projects,
+        ...present(cloned, nextAssets),
+        ...initialNavState(cloned),
+        previewMode: 'website',
+        persistenceEnabled: true,
+        saveStatus: 'saved',
+        saveError: null,
+        saveErrorKind: null,
+        lastSavedAt: saved.updatedAt,
+        saveConflict: null,
+      });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: describeStorageError(error) };
+    }
+  },
+
+  reloadActiveProjectFromStorage: async () => {
+    const state = get();
+    const targetId = state.activeProject?.id ?? state.saveConflict?.projectId;
+    if (!targetId) return { ok: false, error: 'No active project to reload.' };
+    cancelPendingAutosave(targetId);
+    const result = await loadProject(targetId);
+    if (result.status !== 'found') {
+      return {
+        ok: false,
+        error: result.status === 'empty' ? 'Project no longer exists in storage.' : result.message,
+      };
+    }
+    deletedProjectIds.delete(result.project.id);
+    const assetsMap = assetsToMap(result.assets);
+    const repaired = repairWorkspace(result.workspace);
+    const projects = await listProjects();
+    set({
+      activeProject: result.project,
+      projects,
+      ...present(repaired, assetsMap),
+      ...initialNavState(repaired),
+      previewMode: 'website',
+      persistenceEnabled: true,
+      saveStatus: 'saved',
+      saveError: null,
+      saveErrorKind: null,
+      lastSavedAt: result.project.updatedAt,
+      saveConflict: null,
+    });
+    return { ok: true };
+  },
+
+  overwriteProjectConflict: async () => {
+    const state = get();
+    const targetId = state.activeProject?.id ?? state.workspace.id;
+    if (!targetId) return false;
+    deletedProjectIds.delete(targetId);
+    return get().saveNow({ explicit: true, projectId: targetId, forceOverwrite: true });
   },
 
   saveNow: async (options) => {
@@ -1788,6 +1968,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     if (!targetProjectId || !state.activeProject) return false;
     if (deletedProjectIds.has(targetProjectId)) return false;
     if (state.workspace.id !== targetProjectId) return false;
+    if (!options?.explicit && state.saveConflict && !options?.forceOverwrite) {
+      return false;
+    }
     if (!state.persistenceEnabled && !options?.explicit) {
       return false;
     }
@@ -1798,12 +1981,17 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     const workspaceSnapshot = cloneWorkspace(state.workspace);
     const projectSnapshot = { ...state.activeProject };
     const assetMetas = Object.values(state.assets);
+    const expectedUpdatedAt = options?.forceOverwrite ? null : state.lastSavedAt;
+    const requireExisting = !options?.forceOverwrite && state.lastSavedAt !== null;
 
     set({ saveStatus: 'saving', saveError: null, saveErrorKind: null });
 
     try {
       const savedProject = await saveProject(projectSnapshot, workspaceSnapshot, assetMetas, {
         updateLastOpened: false,
+        requireExisting,
+        expectedUpdatedAt,
+        forceOverwrite: options?.forceOverwrite,
       });
 
       // Verify project was not deleted or switched while save was in flight.
@@ -1830,6 +2018,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         persistenceEnabled: true,
         saveError: null,
         saveErrorKind: null,
+        saveConflict: null,
       });
       broadcastTabSync({
         type: 'project-saved',
@@ -1840,6 +2029,40 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     } catch (error) {
       const latest = get();
       if (deletedProjectIds.has(targetProjectId) || latest.workspace.id !== targetProjectId) {
+        return false;
+      }
+      if (error instanceof ProjectStorageConflictError) {
+        cancelPendingAutosave(targetProjectId);
+        if (error.kind === 'deleted') {
+          deletedProjectIds.add(targetProjectId);
+          set({
+            persistenceEnabled: false,
+            saveStatus: 'error',
+            saveError: error.message,
+            saveErrorKind: null,
+            saveConflict: {
+              kind: 'deleted',
+              projectId: targetProjectId,
+              projectName: projectSnapshot.name,
+              message: error.message,
+            },
+          });
+        } else {
+          set({
+            saveStatus: 'error',
+            saveError: error.message,
+            saveErrorKind: null,
+            saveConflict: {
+              kind: 'stale',
+              projectId: targetProjectId,
+              projectName: projectSnapshot.name,
+              message: error.message,
+              remoteUpdatedAt: error.remoteUpdatedAt,
+            },
+          });
+        }
+        void get().refreshProjects();
+        notify('warning', error.message);
         return false;
       }
       const kind = classifyStorageError(error);

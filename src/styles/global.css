@@ -440,6 +440,49 @@ a {
   inset: 2px 0;
 }
 
+body.is-split-dragging {
+  user-select: none;
+}
+
+body.is-split-dragging iframe {
+  pointer-events: none;
+}
+
+.conflict-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 6px 12px;
+  margin: 4px 8px 0;
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-sm);
+  background: var(--panel-background);
+  color: var(--text-primary);
+  font-size: 12px;
+  flex: none;
+}
+
+.conflict-banner__message {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.conflict-banner__icon {
+  color: var(--warning);
+  flex: none;
+}
+
+.conflict-banner__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 /* Editor */
 
 .editor-pane {

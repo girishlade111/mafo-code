@@ -78,6 +78,11 @@ export function usePreviewEngine(): PreviewEngine {
     count: 0,
     warned: false,
   });
+  const navRateLimitRef = useRef<{ windowStart: number; count: number; warned: boolean }>({
+    windowStart: 0,
+    count: 0,
+    warned: false,
+  });
 
   keepLogsRef.current = keepLogs;
 
@@ -350,14 +355,31 @@ export function usePreviewEngine(): PreviewEngine {
       const runtime = useRuntimeStore.getState();
       const diagnostics = useDiagnosticsStore.getState();
 
-      // Throttle noisy bursts from untrusted scripts without delaying core lifecycle/navigation signals.
-      const isControlSignal =
-        message.type === 'preview-ready' ||
-        message.type === 'css-applied' ||
+      // Throttle noisy bursts from untrusted scripts and bound navigation/lifecycle control signals.
+      const isNavSignal =
         message.type === 'navigate' ||
         message.type === 'navigate-back' ||
         message.type === 'navigate-home';
-      if (!isControlSignal) {
+      const isLifecycleSignal =
+        message.type === 'preview-ready' || message.type === 'css-applied';
+
+      if (isNavSignal) {
+        const nowMs = Date.now();
+        const navRl = navRateLimitRef.current;
+        if (nowMs - navRl.windowStart >= 1000) {
+          navRl.windowStart = nowMs;
+          navRl.count = 0;
+          navRl.warned = false;
+        }
+        navRl.count += 1;
+        if (navRl.count > 20) {
+          if (!navRl.warned) {
+            navRl.warned = true;
+            runtime.addSystemLog('Preview navigation rate limit reached; throttling rapid redirects.', 'warn');
+          }
+          return;
+        }
+      } else if (!isLifecycleSignal) {
         const nowMs = Date.now();
         const rl = rateLimitRef.current;
         if (rl.instanceId !== message.instanceId || nowMs - rl.windowStart >= 1000) {
@@ -653,6 +675,7 @@ export function usePreviewEngine(): PreviewEngine {
           break;
         }
         case 'preview-ready': {
+          if (readyRef.current) break;
           readyRef.current = true;
           if (probeTimerRef.current !== null) {
             window.clearTimeout(probeTimerRef.current);

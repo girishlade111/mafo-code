@@ -119,4 +119,39 @@ describe('Phase 03E hardening: multi-tab sync, warning deduplication, diagnostic
     expect(selectErrorCount(current)).toBe(1);
     expect(selectWarningCount(current)).toBe(2);
   });
+
+  it('sets stale conflict without overwriting when remote project-saved arrives during unsaved local edits', () => {
+    const initial = useWorkspaceStore.getState();
+    const projectId = initial.activeProject?.id ?? initial.workspace.id;
+    const fileId = initial.workspace.fileOrder[0];
+
+    useWorkspaceStore.setState({ lastSavedAt: 1000 });
+    initial.setFileContent(fileId, '<h1>Unsaved Tab B Edit</h1>');
+
+    handleRemoteTabMessage({
+      type: 'project-saved',
+      projectId,
+      updatedAt: Date.now() + 5000,
+      senderId: 'tab-other',
+    });
+
+    const after = useWorkspaceStore.getState();
+    expect(after.saveConflict?.kind).toBe('stale');
+    expect(after.workspace.files[fileId].content).toBe('<h1>Unsaved Tab B Edit</h1>');
+
+    after.dismissSaveConflict();
+    expect(useWorkspaceStore.getState().saveConflict).toBeNull();
+  });
+
+  it('bounds navigationHistory to 200 entries during rapid navigation bursts', () => {
+    const store = useWorkspaceStore.getState();
+    const second = store.createFile('about.html', '<h1>About</h1>');
+    for (let i = 0; i < 240; i += 1) {
+      useWorkspaceStore.getState().navigatePreview(i % 2 === 0 ? 'about.html' : 'index.html');
+    }
+    const finalState = useWorkspaceStore.getState();
+    expect(finalState.navigationHistory.length).toBeLessThanOrEqual(200);
+    expect(finalState.navigationIndex).toBe(finalState.navigationHistory.length - 1);
+    expect(second.path).toBe('about.html');
+  });
 });

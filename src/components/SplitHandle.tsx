@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
 interface SplitHandleProps {
   orientation: 'vertical' | 'horizontal';
@@ -24,17 +24,103 @@ export function SplitHandle({
   step = 16,
 }: SplitHandleProps) {
   const [dragging, setDragging] = useState(false);
+  const handleRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
+  const pointerIdRef = useRef<number | null>(null);
   const startRef = useRef({ position: 0, value });
+  const latestRef = useRef({ orientation, min, max, onChange });
+  latestRef.current = { orientation, min, max, onChange };
+
+  const applyPosition = useCallback((clientX: number, clientY: number) => {
+    if (!draggingRef.current) return;
+    const { orientation: dir, min: minVal, max: maxVal, onChange: emit } = latestRef.current;
+    if (dir === 'horizontal') {
+      const delta = startRef.current.position - clientY;
+      emit(clamp(Math.round(startRef.current.value + delta), minVal, maxVal));
+      return;
+    }
+    const parent = handleRef.current?.parentElement;
+    if (!parent) return;
+    const width = parent.getBoundingClientRect().width;
+    if (width <= 0) return;
+    const delta = (clientX - startRef.current.position) / width;
+    emit(clamp(Number((startRef.current.value + delta).toFixed(4)), minVal, maxVal));
+  }, []);
+
+  const stopDrag = useCallback((restoreInitial = false) => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    const el = handleRef.current;
+    const pointerId = pointerIdRef.current;
+    pointerIdRef.current = null;
+    if (el && pointerId !== null) {
+      try {
+        if (el.hasPointerCapture(pointerId)) {
+          el.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore release failures when capture was unavailable.
+      }
+    }
+    document.body.classList.remove('is-split-dragging');
+    setDragging(false);
+    if (restoreInitial) {
+      const { min: minVal, max: maxVal, onChange: emit } = latestRef.current;
+      emit(clamp(startRef.current.value, minVal, maxVal));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!dragging) return undefined;
+    const onWindowMove = (event: PointerEvent) => {
+      applyPosition(event.clientX, event.clientY);
+    };
+    const onWindowUp = () => {
+      stopDrag(false);
+    };
+    const onWindowCancel = () => {
+      stopDrag(false);
+    };
+    const onWindowBlur = () => {
+      stopDrag(false);
+    };
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        stopDrag(true);
+      }
+    };
+    window.addEventListener('pointermove', onWindowMove);
+    window.addEventListener('pointerup', onWindowUp);
+    window.addEventListener('pointercancel', onWindowCancel);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('keydown', onWindowKeyDown, true);
+    return () => {
+      window.removeEventListener('pointermove', onWindowMove);
+      window.removeEventListener('pointerup', onWindowUp);
+      window.removeEventListener('pointercancel', onWindowCancel);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+    };
+  }, [dragging, applyPosition, stopDrag]);
+
+  useEffect(
+    () => () => {
+      document.body.classList.remove('is-split-dragging');
+    },
+    [],
+  );
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
     draggingRef.current = true;
+    pointerIdRef.current = event.pointerId;
     startRef.current = {
       position: orientation === 'horizontal' ? event.clientY : event.clientX,
       value,
     };
+    document.body.classList.add('is-split-dragging');
     setDragging(true);
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -44,34 +130,16 @@ export function SplitHandle({
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
-    if (orientation === 'horizontal') {
-      const delta = startRef.current.position - event.clientY;
-      onChange(clamp(startRef.current.value + delta, min, max));
-      return;
-    }
-    const parent = event.currentTarget.parentElement;
-    if (!parent) return;
-    const width = parent.getBoundingClientRect().width;
-    if (width <= 0) return;
-    const delta = (event.clientX - startRef.current.position) / width;
-    onChange(clamp(Number((startRef.current.value + delta).toFixed(4)), min, max));
+    applyPosition(event.clientX, event.clientY);
   };
 
-  const finish = (event: ReactPointerEvent<HTMLDivElement>) => {
-    draggingRef.current = false;
-    try {
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }
-    } catch {
-      // Ignore release failures when capture was unavailable.
-    }
-    setDragging(false);
+  const finish = () => {
+    stopDrag(false);
   };
 
   return (
     <div
+      ref={handleRef}
       className={`split-handle${orientation === 'horizontal' ? ' split-handle--horizontal' : ''}${
         dragging ? ' is-dragging' : ''
       }`}
@@ -86,6 +154,7 @@ export function SplitHandle({
       onPointerMove={onPointerMove}
       onPointerUp={finish}
       onPointerCancel={finish}
+      onLostPointerCapture={finish}
       onDoubleClick={() => onChange(orientation === 'vertical' ? 0.5 : 190)}
       onKeyDown={(event) => {
         if (orientation === 'vertical') {
@@ -110,6 +179,12 @@ export function SplitHandle({
         } else if (event.key === 'ArrowDown') {
           event.preventDefault();
           onChange(clamp(value - step, min, max));
+        } else if (event.key === 'Home') {
+          event.preventDefault();
+          onChange(min);
+        } else if (event.key === 'End') {
+          event.preventDefault();
+          onChange(max);
         }
       }}
     />

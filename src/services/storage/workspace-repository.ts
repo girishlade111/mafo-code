@@ -37,6 +37,20 @@ import { createId } from '@/utils/id';
 const ACTIVE_PROJECT_KEY = 'code-compiler:active-project:v1';
 const INITIALIZED_PROJECTS_KEY = 'code-compiler:projects-initialized:v1';
 
+export type ProjectConflictKind = 'deleted' | 'stale';
+
+export class ProjectStorageConflictError extends Error {
+  readonly kind: ProjectConflictKind;
+  readonly remoteUpdatedAt?: number;
+
+  constructor(kind: ProjectConflictKind, message: string, remoteUpdatedAt?: number) {
+    super(message);
+    this.name = 'ProjectStorageConflictError';
+    this.kind = kind;
+    this.remoteUpdatedAt = remoteUpdatedAt;
+  }
+}
+
 export type LoadWorkspaceResult =
   | { status: 'found'; workspace: ProjectWorkspace; updatedAt: number; migrated: boolean }
   | { status: 'empty' }
@@ -340,23 +354,25 @@ export async function saveWorkspace(workspace: ProjectWorkspace): Promise<number
 export async function listProjects(): Promise<ProjectRecord[]> {
   if (!isIndexedDbAvailable()) return [];
   const db = getDatabase();
-  const projects = await db.projects.toArray();
-  const workspaces = await db.workspaces.toArray();
+  return db.transaction('rw', db.projects, db.workspaces, async () => {
+    const projects = await db.projects.toArray();
+    const workspaces = await db.workspaces.toArray();
 
-  // Repair any orphaned workspace records that do not yet have a ProjectRecord.
-  const byId = new Map<string, ProjectRecord>(projects.map((p) => [p.id, p]));
-  const missing: ProjectRecord[] = [];
-  for (const ws of workspaces) {
-    if (!byId.has(ws.id)) {
-      const rec = buildMigratedProjectRecord(ws);
-      byId.set(rec.id, rec);
-      missing.push(rec);
+    // Repair any orphaned workspace records that do not yet have a ProjectRecord.
+    const byId = new Map<string, ProjectRecord>(projects.map((p) => [p.id, p]));
+    const missing: ProjectRecord[] = [];
+    for (const ws of workspaces) {
+      if (!byId.has(ws.id)) {
+        const rec = buildMigratedProjectRecord(ws);
+        byId.set(rec.id, rec);
+        missing.push(rec);
+      }
     }
-  }
-  if (missing.length > 0) {
-    await db.projects.bulkPut(missing);
-  }
-  return [...byId.values()].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+    if (missing.length > 0) {
+      await db.projects.bulkPut(missing);
+    }
+    return [...byId.values()].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+  });
 }
 
 export async function loadInitialProject(): Promise<LoadProjectResult> {
@@ -414,25 +430,29 @@ export async function loadProject(projectId: string): Promise<LoadProjectResult>
 
     const assets = await listProjectAssetMetas(projectId);
     const now = Date.now();
-    let project = await db.projects.get(projectId);
-    if (!project) {
-      project = {
-        ...buildMigratedProjectRecord(workspaceToRecord(wsResult.workspace, wsResult.updatedAt), now),
-        assetCount: assets.length,
-        estimatedByteSize:
-          estimateWorkspaceSourceBytes(wsResult.workspace) + estimateAssetsBytes(assets),
-      };
-    } else {
-      project = {
-        ...project,
-        lastOpenedAt: now,
-        fileCount: wsResult.workspace.fileOrder.length,
-        assetCount: assets.length,
-        estimatedByteSize:
-          estimateWorkspaceSourceBytes(wsResult.workspace) + estimateAssetsBytes(assets),
-      };
-    }
-    await db.projects.put(project);
+    const project = await db.transaction('rw', db.projects, db.workspaces, async () => {
+      const wsExists = await db.workspaces.get(projectId);
+      if (!wsExists) return null;
+      const existing = await db.projects.get(projectId);
+      const next: ProjectRecord = !existing
+        ? {
+            ...buildMigratedProjectRecord(workspaceToRecord(wsResult.workspace, wsResult.updatedAt), now),
+            assetCount: assets.length,
+            estimatedByteSize:
+              estimateWorkspaceSourceBytes(wsResult.workspace) + estimateAssetsBytes(assets),
+          }
+        : {
+            ...existing,
+            lastOpenedAt: now,
+            fileCount: wsResult.workspace.fileOrder.length,
+            assetCount: assets.length,
+            estimatedByteSize:
+              estimateWorkspaceSourceBytes(wsResult.workspace) + estimateAssetsBytes(assets),
+          };
+      await db.projects.put(next);
+      return next;
+    });
+    if (!project) return { status: 'empty' };
     setActiveProjectIdPref(project.id);
     markInitializedProjectsPref();
 
@@ -452,34 +472,65 @@ export async function loadProject(projectId: string): Promise<LoadProjectResult>
   }
 }
 
+export interface SaveProjectOptions {
+  updateLastOpened?: boolean;
+  requireExisting?: boolean;
+  expectedUpdatedAt?: number | null;
+  forceOverwrite?: boolean;
+}
+
 export async function saveProject(
   project: ProjectRecord,
   workspace: ProjectWorkspace,
   assets: ProjectAssetMeta[],
-  options?: { updateLastOpened?: boolean },
+  options?: SaveProjectOptions,
 ): Promise<ProjectRecord> {
   if (!isIndexedDbAvailable()) {
     throw new Error('IndexedDB is not available. Source code cannot be saved locally.');
   }
   const db = getDatabase();
-  const now = Date.now();
-  const nextProject: ProjectRecord = {
-    ...project,
-    id: workspace.id,
-    updatedAt: now,
-    lastOpenedAt: options?.updateLastOpened ? now : project.lastOpenedAt || now,
-    fileCount: workspace.fileOrder.length,
-    assetCount: assets.length,
-    estimatedByteSize: estimateWorkspaceSourceBytes(workspace) + estimateAssetsBytes(assets),
-    schemaVersion: WORKSPACE_SCHEMA_VERSION,
-  };
-  const record = workspaceToRecord(workspace, now);
-  await db.transaction('rw', db.projects, db.workspaces, async () => {
+  const savedProject = await db.transaction('rw', db.projects, db.workspaces, async () => {
+    const existingProject = await db.projects.get(workspace.id);
+    const existingWorkspace = await db.workspaces.get(workspace.id);
+
+    if (options?.requireExisting && (!existingProject || !existingWorkspace)) {
+      throw new ProjectStorageConflictError(
+        'deleted',
+        'This project was deleted in another browser tab. Export a ZIP or save as a new project to keep your edits.',
+      );
+    }
+
+    if (
+      !options?.forceOverwrite &&
+      options?.expectedUpdatedAt != null &&
+      existingProject &&
+      existingProject.updatedAt > options.expectedUpdatedAt
+    ) {
+      throw new ProjectStorageConflictError(
+        'stale',
+        'This project was modified in another browser tab since it was loaded or last saved here. Local edits were preserved.',
+        existingProject.updatedAt,
+      );
+    }
+
+    const now = Math.max(Date.now(), (existingProject?.updatedAt ?? 0) + 1);
+    const nextProject: ProjectRecord = {
+      ...project,
+      id: workspace.id,
+      updatedAt: now,
+      lastOpenedAt: options?.updateLastOpened ? now : project.lastOpenedAt || now,
+      fileCount: workspace.fileOrder.length,
+      assetCount: assets.length,
+      estimatedByteSize: estimateWorkspaceSourceBytes(workspace) + estimateAssetsBytes(assets),
+      schemaVersion: WORKSPACE_SCHEMA_VERSION,
+    };
+    const record = workspaceToRecord(workspace, now);
     await db.workspaces.put(record);
     await db.projects.put(nextProject);
+    return nextProject;
   });
   markInitializedProjectsPref();
-  return nextProject;
+  return savedProject;
 }
 
 export async function renameProjectRecord(projectId: string, name: string): Promise<ProjectRecord | null> {
