@@ -29,7 +29,14 @@ export class ProjectPathError extends Error {
   }
 }
 
-const INVALID_CHARACTERS = /[<>:"|?*\u0000-\u001f]/;
+const INVALID_CHARACTERS = /[<>:"|?*]/;
+
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) <= 0x1f) return true;
+  }
+  return false;
+}
 
 /**
  * Normalize a project path. Keeps filename casing and folder structure.
@@ -39,7 +46,7 @@ export function normalizeProjectPath(raw: string): string {
   if (typeof raw !== 'string') throw new ProjectPathError('A file path is required.');
   const trimmed = raw.trim().replace(/\\/g, '/');
   if (!trimmed) throw new ProjectPathError('A file path is required.');
-  if (trimmed.includes('\u0000') || INVALID_CHARACTERS.test(trimmed)) {
+  if (hasControlCharacter(trimmed) || INVALID_CHARACTERS.test(trimmed)) {
     throw new ProjectPathError('The file path contains characters that are not allowed.');
   }
   if (/^[a-z]:/i.test(trimmed) || trimmed.startsWith('/')) {

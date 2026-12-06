@@ -119,6 +119,7 @@ export function MonacoEditor({
     if (!host) return undefined;
 
     const models: ModelRegistry = new Map();
+    const viewStates = viewStatesRef.current;
     modelsRef.current = models;
 
     const initialFile =
@@ -195,7 +196,7 @@ export function MonacoEditor({
       editor.dispose();
       editorRef.current = null;
       currentModelFileIdRef.current = null;
-      viewStatesRef.current.clear();
+      viewStates.clear();
       for (const model of models.values()) {
         if (!model.isDisposed()) model.dispose();
       }

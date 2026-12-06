@@ -2,16 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import {
-  buildImportedSources,
   classifyExtension,
   isIgnoredArchivePath,
   isUnsafeArchivePath,
-  normalizeHtmlReferences,
   parseProjectZip,
   ZipImportError,
 } from './zip-import';
 
-async function makeFile(files: Record<string, string>, name = 'project.zip'): Promise<File> {
+async function makeZipFile(files: Record<string, string>, name = 'project.zip'): Promise<File> {
   const zip = new JSZip();
   for (const [path, content] of Object.entries(files)) {
     zip.file(path, content);
@@ -21,18 +19,23 @@ async function makeFile(files: Record<string, string>, name = 'project.zip'): Pr
 }
 
 describe('archive path helpers', () => {
-  it('classifies supported extensions', () => {
+  it('classifies all supported extensions case-insensitively', () => {
     expect(classifyExtension('index.html')).toBe('html');
     expect(classifyExtension('PAGE.HTM')).toBe('html');
     expect(classifyExtension('styles/main.css')).toBe('css');
+    expect(classifyExtension('src/index.mjs')).toBe('javascript');
+    expect(classifyExtension('data/config.JSON')).toBe('json');
+    expect(classifyExtension('docs/README.md')).toBe('markdown');
+    expect(classifyExtension('docs/notes.MARKDOWN')).toBe('markdown');
     expect(classifyExtension('app.js?cache=1')).toBeNull();
-    expect(classifyExtension('notes.md')).toBeNull();
+    expect(classifyExtension('image.png')).toBeNull();
   });
 
   it('flags traversal and absolute paths as unsafe', () => {
     expect(isUnsafeArchivePath('../secret.txt')).toBe(true);
     expect(isUnsafeArchivePath('a/../../b.txt')).toBe(true);
     expect(isUnsafeArchivePath('/etc/passwd')).toBe(true);
+    expect(isUnsafeArchivePath('C:\\Windows\\win.ini')).toBe(true);
     expect(isUnsafeArchivePath('src/index.html')).toBe(false);
   });
 
@@ -45,23 +48,26 @@ describe('archive path helpers', () => {
 });
 
 describe('parseProjectZip', () => {
-  it('finds and prioritises conventional filenames', async () => {
-    const file = await makeFile({
+  it('retains all supported source files including multiple files per language, JSON, and Markdown', async () => {
+    const file = await makeZipFile({
       'dist/other.html': '<h1>other</h1>',
       'dist/index.html': '<h1>main</h1>',
-      'dist/style.css': 'body { color: red; }',
-      'dist/script.js': 'console.log(1);',
+      'dist/css/main.css': 'body { color: red; }',
+      'dist/css/theme.css': ':root {}',
+      'dist/js/app.js': 'console.log(1);',
+      'dist/js/helper.mjs': 'export const a = 1;',
+      'dist/data/products.json': '{"products":[]}',
+      'dist/README.md': '# Hello',
       'dist/logo.png': 'binary',
     });
     const result = await parseProjectZip(file);
-    expect(result.suggested.html).toBe('dist/index.html');
-    expect(result.suggested.css).toBe('dist/style.css');
-    expect(result.suggested.js).toBe('dist/script.js');
+    expect(result.files).toHaveLength(8);
+    expect(result.suggestedEntry).toBe('dist/index.html');
     expect(result.ignoredCount).toBeGreaterThan(0);
   });
 
-  it('rejects archives without supported files', async () => {
-    const file = await makeFile({ 'readme.md': '# hi' });
+  it('rejects archives without any supported source files', async () => {
+    const file = await makeZipFile({ 'image.png': 'png', 'archive.bin': 'bin' });
     await expect(parseProjectZip(file)).rejects.toBeInstanceOf(ZipImportError);
   });
 
@@ -69,43 +75,11 @@ describe('parseProjectZip', () => {
     const file = new File([new Uint8Array(16 * 1024 * 1024)], 'big.zip');
     await expect(parseProjectZip(file)).rejects.toThrow(/too large/i);
   });
-});
 
-describe('buildImportedSources', () => {
-  it('keeps, clears, and maps selected files', async () => {
-    const file = await makeFile({
-      'site/index.html': '<link rel="stylesheet" href="main.css"><script src="app.js"></script>',
-      'site/main.css': 'body { margin: 0; }',
-      'site/app.js': 'console.log(2);',
-    });
-    const result = await parseProjectZip(file);
-    const applied = buildImportedSources(result, {
-      html: 'site/index.html',
-      css: 'site/main.css',
-      js: 'site/app.js',
-    });
-    expect(applied.css).toBe('body { margin: 0; }');
-    expect(applied.js).toBe('console.log(2);');
-    expect(applied.html).toContain('href="style.css"');
-    expect(applied.html).toContain('src="script.js"');
-  });
-
-  it('omits files set to keep and blanks files set to clear', async () => {
-    const file = await makeFile({ 'index.html': '<h1>a</h1>' });
-    const result = await parseProjectZip(file);
-    const applied = buildImportedSources(result, { html: 'keep', css: 'clear', js: 'keep' });
-    expect('html' in applied).toBe(false);
-    expect(applied.css).toBe('');
-  });
-});
-
-describe('normalizeHtmlReferences', () => {
-  it('rewrites only local references', () => {
-    const html =
-      '<link href="styles/main.css"><script src="https://cdn.example.com/app.js"></script><script src="js/app.js"></script>';
-    const normalized = normalizeHtmlReferences(html, 'styles/main.css', 'js/app.js');
-    expect(normalized).toContain('href="style.css"');
-    expect(normalized).toContain('src="https://cdn.example.com/app.js"');
-    expect(normalized).toContain('src="script.js"');
+  it('supports cancellation via AbortSignal', async () => {
+    const file = await makeZipFile({ 'index.html': '<h1>hi</h1>' });
+    const controller = new AbortController();
+    controller.abort();
+    await expect(parseProjectZip(file, controller.signal)).rejects.toThrow();
   });
 });
