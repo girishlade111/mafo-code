@@ -4,9 +4,9 @@ import { MarkdownAssetUrlCache } from './markdown-assets';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 
 describe('Conditional Markdown preview state transitions & asset isolation', () => {
-  it('enforces website default and conditional Markdown mode transitions across files and projects', () => {
+  it('enforces website default and conditional Markdown mode transitions across files and projects', async () => {
     const store = useWorkspaceStore.getState();
-    store.resetWorkspace();
+    await store.resetWorkspace();
 
     const wsAfterReset = useWorkspaceStore.getState();
     expect(wsAfterReset.previewMode).toBe('website');
@@ -52,9 +52,9 @@ describe('Conditional Markdown preview state transitions & asset isolation', () 
 
   it('supports Markdown-only projects with no HTML pages', () => {
     const store = useWorkspaceStore.getState();
-    const res = store.applyImport(
-      [{ path: 'README.md', language: 'markdown', content: '# Standalone Docs' }],
-      { mode: 'replace', conflict: 'overwrite' },
+    const res = store.replaceProject(
+      [{ path: 'README.md', name: 'README.md', language: 'markdown', content: '# Standalone Docs' }],
+      { conflict: 'overwrite' },
     );
     expect(res.added + res.updated).toBe(1);
     const state = useWorkspaceStore.getState();
