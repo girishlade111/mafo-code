@@ -268,6 +268,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   projects: [initialProject],
   ...present(initialWorkspace, {}),
   ...initialNavState(initialWorkspace),
+  previewMode: 'website',
   hydrated: false,
   persistenceEnabled: false,
   saveStatus: 'loading',
@@ -441,6 +442,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     set({
       ...present(workspace, state.assets),
       ...navUpdate,
+      previewMode: 'website',
       activeProject: syncActiveProjectMeta(state.activeProject, workspace, state.assets),
     });
     return file;
@@ -491,6 +493,10 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     set({
       ...present(workspace, state.assets),
       navigationHistory,
+      previewMode:
+        state.workspace.activeFileId === fileId && updated.language !== 'markdown'
+          ? 'website'
+          : state.previewMode,
       activeProject: syncActiveProjectMeta(state.activeProject, workspace, state.assets),
     });
     return updated;
@@ -531,6 +537,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     };
     set({
       ...present(workspace, state.assets),
+      previewMode: 'website',
       activeProject: syncActiveProjectMeta(state.activeProject, workspace, state.assets),
     });
     return copy;
@@ -577,10 +584,15 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
           }
         : initialNavState(repaired);
 
+    const nextActiveFile = repaired.activeFileId ? repaired.files[repaired.activeFileId] : null;
     set({
       ...present(repaired, state.assets),
       ...nextNav,
       missingPageState: null,
+      previewMode:
+        state.workspace.activeFileId === fileId || nextActiveFile?.language !== 'markdown'
+          ? 'website'
+          : state.previewMode,
       activeProject: syncActiveProjectMeta(state.activeProject, repaired, state.assets),
     });
     return true;
