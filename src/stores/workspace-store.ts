@@ -629,9 +629,10 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
           missingPageState: null,
           currentQuery: '',
           currentHash: '',
+          previewMode: 'website',
         });
-      } else if (state.workspace.activeFileId !== fileId) {
-        set({ workspace: nextWorkspace });
+      } else if (state.workspace.activeFileId !== fileId || state.previewMode !== 'website') {
+        set({ workspace: nextWorkspace, previewMode: 'website' });
       }
       return;
     }
@@ -642,11 +643,70 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         ...state.workspace,
         activeFileId: fileId,
       },
+      // Switching editor tabs exits Markdown mode by default (Rules 3, 4, 8, 9).
+      previewMode: 'website',
     });
   },
 
   setActiveFile: (fileId) => {
     get().selectFile(fileId);
+  },
+
+  setPreviewMode: (mode) => {
+    const state = get();
+    if (mode === 'markdown') {
+      const active = state.workspace.activeFileId
+        ? state.workspace.files[state.workspace.activeFileId]
+        : null;
+      if (!active || active.language !== 'markdown') {
+        return false;
+      }
+      set({ previewMode: 'markdown' });
+      return true;
+    }
+    set({ previewMode: 'website' });
+    return true;
+  },
+
+  openMarkdownDocument: (fileId) => {
+    const state = get();
+    const target = state.workspace.files[fileId];
+    if (!target || target.language !== 'markdown') return false;
+    set({
+      workspace: {
+        ...state.workspace,
+        activeFileId: target.id,
+      },
+      previewMode: 'markdown',
+    });
+    return true;
+  },
+
+  openWebsiteFromMarkdown: (fileId, options) => {
+    const state = get();
+    const target = state.workspace.files[fileId];
+    if (!target || target.language !== 'html') return false;
+    const history = state.navigationHistory.slice(0, state.navigationIndex + 1);
+    const nextEntry: VirtualNavigationEntry = {
+      fileId: target.id,
+      path: target.path,
+      query: options?.query ?? '',
+      hash: options?.hash ?? '',
+    };
+    const top = history[history.length - 1];
+    if (!top || top.fileId !== target.id || top.hash !== nextEntry.hash || top.missingRequestedPath) {
+      history.push(nextEntry);
+    }
+    set({
+      ...present({ ...state.workspace, activeWebsitePageId: target.id }, state.assets),
+      navigationHistory: history,
+      navigationIndex: history.length - 1,
+      missingPageState: null,
+      currentQuery: nextEntry.query,
+      currentHash: nextEntry.hash,
+      previewMode: 'website',
+    });
+    return true;
   },
 
   setEntryFile: (fileId) => {
@@ -1177,6 +1237,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
             projects,
             ...present(workspace, assetMap),
             ...initialNavState(workspace),
+            previewMode: 'website',
             persistenceEnabled: true,
             saveStatus: 'saved',
             saveError: null,
@@ -1188,6 +1249,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
             activeProject: project,
             ...present(workspace, assetMap),
             ...initialNavState(workspace),
+            previewMode: 'website',
             saveStatus: 'error',
             saveError: describeStorageError(error),
             saveErrorKind: classifyStorageError(error),
@@ -1403,6 +1465,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     set({
       ...present(workspace, nextAssets),
       ...initialNavState(workspace),
+      previewMode: 'website',
       activeProject: syncActiveProjectMeta(activeProject, workspace, nextAssets),
     });
     return { added, updated, skipped, renamed };
@@ -1453,6 +1516,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         projects,
         ...present(workspace, {}),
         ...initialNavState(workspace),
+        previewMode: 'website',
         persistenceEnabled: true,
         saveStatus: 'saved',
         saveError: null,
@@ -1502,6 +1566,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       projects,
       ...present(repaired, assetsMap),
       ...initialNavState(repaired),
+      previewMode: 'website',
       persistenceEnabled: true,
       saveStatus: 'saved',
       saveError: null,
