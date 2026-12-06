@@ -220,6 +220,8 @@ function stripDangerousTagsFallback(html: string): string {
 
 type PurifyLike = typeof DOMPurifyModule;
 
+const ALLOWED_ATTR_SET = new Set(ALLOWED_ATTRS.concat(['loading', 'decoding']));
+
 let configuredHooks = false;
 
 function ensurePurifyHooks(purify: PurifyLike): void {
@@ -247,6 +249,12 @@ function ensurePurifyHooks(purify: PurifyLike): void {
     const el = node as Element;
     if (!el || el.nodeType !== 1) return;
     const tag = el.tagName?.toLowerCase();
+
+    for (const attrName of Array.from(el.attributes).map((a) => a.name.toLowerCase())) {
+      if (attrName.startsWith('data-') && !ALLOWED_ATTR_SET.has(attrName)) {
+        el.removeAttribute(attrName);
+      }
+    }
 
     if (el.hasAttribute('id')) {
       const id = el.getAttribute('id') ?? '';
@@ -305,20 +313,7 @@ export function sanitizeMarkdownHtml(
       FORBID_TAGS: FORBIDDEN_TAGS,
       FORBID_ATTR: ['style', 'srcset', 'formaction', 'xlink:href'],
       ALLOW_ARIA_ATTR: true,
-      ALLOW_DATA_ATTR: false,
-      ADD_ATTR: [
-        'loading',
-        'decoding',
-        'data-md-link-kind',
-        'data-md-path',
-        'data-md-hash',
-        'data-md-query',
-        'data-md-href',
-        'data-md-asset-path',
-        'data-md-missing',
-        'data-md-unsafe',
-        'data-md-alt',
-      ],
+      ALLOW_DATA_ATTR: true,
     });
   }
   return stripDangerousTagsFallback(rawHtml);
