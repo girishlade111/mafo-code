@@ -84,5 +84,5 @@ export function useAutosave(): void {
     return () => {
       cancelPendingAutosave(targetProjectId);
     };
-  }, [workspace, activeProjectId, hydrated]);
+  }, [workspace, activeProjectId, hydrated, storageSyncCounter]);
 }

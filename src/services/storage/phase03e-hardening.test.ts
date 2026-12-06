@@ -5,6 +5,11 @@ import {
   useWorkspaceStore,
 } from '@/stores/workspace-store';
 import { ProjectStorageConflictError } from '@/services/storage/workspace-repository';
+import {
+  applyMemoryAssetMutations,
+  buildDuplicatedProjectAssetRecords,
+  deleteProjectAssets,
+} from '@/services/storage/asset-repository';
 import { createProjectZip } from '@/services/archive/zip-export';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import {
@@ -226,5 +231,32 @@ describe('Phase 03E hardening: multi-tab sync, warning deduplication, diagnostic
       ProjectStorageConflictError,
     );
     expect(useWorkspaceStore.getState().assets[asset.id]).toBeTruthy();
+  });
+
+  it('keeps duplicated memory asset records isolated across projects', async () => {
+    const store = useWorkspaceStore.getState();
+    const projectId = store.activeProject?.id ?? store.workspace.id;
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await store.addAssets([
+      {
+        path: 'assets/images/source.png',
+        name: 'source.png',
+        category: 'image',
+        mimeType: 'image/png',
+        byteSize: pngBytes.byteLength,
+        blob: new Blob([pngBytes], { type: 'image/png' }),
+      },
+    ]);
+    const original = Object.values(useWorkspaceStore.getState().assets)[0];
+    const cloned = await buildDuplicatedProjectAssetRecords(projectId, 'proj-clone-1', 12345);
+    expect(cloned).toHaveLength(1);
+    expect(cloned[0].id).not.toBe(original.id);
+    expect(cloned[0].projectId).toBe('proj-clone-1');
+    expect(cloned[0].path).toBe('assets/images/source.png');
+
+    applyMemoryAssetMutations({ projectId: 'proj-clone-1', put: cloned });
+    await deleteProjectAssets(projectId);
+    expect(await buildDuplicatedProjectAssetRecords('proj-clone-1', 'proj-clone-2')).toHaveLength(1);
+    await deleteProjectAssets('proj-clone-1');
   });
 });
