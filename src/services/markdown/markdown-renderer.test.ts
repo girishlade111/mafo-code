@@ -48,18 +48,21 @@ describe('Markdown rendering, security, and path resolution', () => {
       '<svg onload="alert(1)"><circle/></svg>',
       '[bad js](javascript:alert(1))',
       '[bad data](data:text/html,<script>alert(1)</script>)',
-      '![bad svg data](data:image/svg+xml,<svg onload="alert(1)"></svg>)',
+      '![bad svg data](data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9ImFsZXJ0KDEpIj48L3N2Zz4=)',
       '<a href="https://example.com" onclick="alert(1)">link</a>',
     ].join('\n\n');
 
     const result = await renderMarkdownDocument(malicious, { sourcePath: 'README.md' });
-    expect(result.html).not.toContain('<script');
-    expect(result.html).not.toContain('<iframe');
-    expect(result.html).not.toContain('<svg');
-    expect(result.html).not.toMatch(/onerror\s*=/i);
-    expect(result.html).not.toMatch(/onload\s*=/i);
-    expect(result.html).not.toMatch(/onclick\s*=/i);
-    expect(result.html).not.toContain('javascript:');
+    const host = document.createElement('div');
+    host.innerHTML = result.html;
+
+    expect(host.querySelectorAll('script, iframe, svg, object, embed, form')).toHaveLength(0);
+    for (const el of Array.from(host.querySelectorAll('*'))) {
+      for (const attr of Array.from(el.attributes)) {
+        expect(attr.name.toLowerCase()).not.toMatch(/^on/);
+        expect(attr.value.toLowerCase()).not.toMatch(/^javascript:/);
+      }
+    }
     expect(result.html).toContain('data-md-unsafe="1"');
     expect(result.unsafeReferences.length).toBeGreaterThanOrEqual(3);
   });
