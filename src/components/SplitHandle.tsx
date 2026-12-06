@@ -30,7 +30,10 @@ export function SplitHandle({
     if (event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    startRef.current = { position: event.clientY, value };
+    startRef.current = {
+      position: orientation === 'horizontal' ? event.clientY : event.clientX,
+      value,
+    };
     setDragging(true);
   };
 

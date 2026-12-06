@@ -17,6 +17,16 @@ export default defineConfig({
     target: 'es2020',
     sourcemap: false,
     chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/monaco-editor')) return 'monaco';
+          if (id.includes('node_modules/jszip')) return 'jszip';
+          if (id.includes('node_modules/dexie')) return 'dexie';
+          return undefined;
+        },
+      },
+    },
   },
   test: {
     environment: 'node',

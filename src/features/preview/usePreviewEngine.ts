@@ -72,6 +72,12 @@ export function usePreviewEngine(): PreviewEngine {
   const recoveryAttemptsRef = useRef(0);
   const navigationGenerationRef = useRef(0);
   const pendingStatusRef = useRef<PreviewStatus>('live');
+  const rateLimitRef = useRef<{ instanceId: string; windowStart: number; count: number; warned: boolean }>({
+    instanceId: '',
+    windowStart: 0,
+    count: 0,
+    warned: false,
+  });
 
   keepLogsRef.current = keepLogs;
 
@@ -343,6 +349,32 @@ export function usePreviewEngine(): PreviewEngine {
 
       const runtime = useRuntimeStore.getState();
       const diagnostics = useDiagnosticsStore.getState();
+
+      // Throttle noisy bursts from untrusted scripts without delaying core lifecycle/navigation signals.
+      const isControlSignal =
+        message.type === 'preview-ready' ||
+        message.type === 'css-applied' ||
+        message.type === 'navigate' ||
+        message.type === 'navigate-back' ||
+        message.type === 'navigate-home';
+      if (!isControlSignal) {
+        const nowMs = Date.now();
+        const rl = rateLimitRef.current;
+        if (rl.instanceId !== message.instanceId || nowMs - rl.windowStart >= 1000) {
+          rl.instanceId = message.instanceId;
+          rl.windowStart = nowMs;
+          rl.count = 0;
+          rl.warned = false;
+        }
+        rl.count += 1;
+        if (rl.count > 120) {
+          if (!rl.warned) {
+            rl.warned = true;
+            runtime.addSystemLog('Preview message rate limit reached; throttling noisy output.', 'warn');
+          }
+          return;
+        }
+      }
 
       switch (message.type) {
         case 'console': {

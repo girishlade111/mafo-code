@@ -182,6 +182,11 @@ export class CodeCompilerDatabase extends Dexie {
           }
         }
       });
+    this.on('versionchange', () => {
+      // Allow another tab to upgrade/open without hanging; getDatabase() reopens lazily on next call.
+      this.close();
+      if (database === this) database = null;
+    });
   }
 }
 

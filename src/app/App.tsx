@@ -1,24 +1,37 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { SplitHandle } from '@/components/SplitHandle';
 import { StatusBar } from '@/components/StatusBar';
 import { Toasts } from '@/components/Toasts';
 import { Topbar } from '@/components/Topbar';
 import { Dialog } from '@/components/Dialog';
-import { ImportDialog } from '@/features/archive/ImportDialog';
-import { AssetsDialog } from '@/features/assets/AssetsDialog';
 import { EditorPane } from '@/features/editor/EditorPane';
 import { DeveloperPanel } from '@/features/panel/DeveloperPanel';
 import { PreviewPanel } from '@/features/preview/PreviewPanel';
-import { NewProjectDialog } from '@/features/projects/NewProjectDialog';
-import { ProjectsDialog } from '@/features/projects/ProjectsDialog';
-import { SettingsDialog } from '@/features/settings/SettingsDialog';
-import { ShortcutsDialog } from '@/features/settings/ShortcutsDialog';
 import { useAutosave } from '@/hooks/useAutosave';
 import { useTheme } from '@/hooks/useTheme';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import { notify } from '@/stores/notification-store';
+
+const ImportDialog = lazy(() =>
+  import('@/features/archive/ImportDialog').then((m) => ({ default: m.ImportDialog })),
+);
+const AssetsDialog = lazy(() =>
+  import('@/features/assets/AssetsDialog').then((m) => ({ default: m.AssetsDialog })),
+);
+const NewProjectDialog = lazy(() =>
+  import('@/features/projects/NewProjectDialog').then((m) => ({ default: m.NewProjectDialog })),
+);
+const ProjectsDialog = lazy(() =>
+  import('@/features/projects/ProjectsDialog').then((m) => ({ default: m.ProjectsDialog })),
+);
+const SettingsDialog = lazy(() =>
+  import('@/features/settings/SettingsDialog').then((m) => ({ default: m.SettingsDialog })),
+);
+const ShortcutsDialog = lazy(() =>
+  import('@/features/settings/ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog })),
+);
 
 const PANEL_MIN = 120;
 const PANEL_MAX = 520;
@@ -216,16 +229,22 @@ export function App() {
         onOpenProjects={() => setDialog('projects')}
       />
 
-      <NewProjectDialog open={dialog === 'new-project'} onClose={closeDialog} />
-      <ProjectsDialog
-        open={dialog === 'projects'}
-        onClose={closeDialog}
-        onNewProject={() => setDialog('new-project')}
-      />
-      <AssetsDialog open={dialog === 'assets'} onClose={closeDialog} />
-      <SettingsDialog open={dialog === 'settings'} onClose={closeDialog} />
-      <ShortcutsDialog open={dialog === 'shortcuts'} onClose={closeDialog} />
-      <ImportDialog open={dialog === 'import'} onClose={closeDialog} />
+      <Suspense fallback={null}>
+        {dialog === 'new-project' ? (
+          <NewProjectDialog open onClose={closeDialog} />
+        ) : null}
+        {dialog === 'projects' ? (
+          <ProjectsDialog
+            open
+            onClose={closeDialog}
+            onNewProject={() => setDialog('new-project')}
+          />
+        ) : null}
+        {dialog === 'assets' ? <AssetsDialog open onClose={closeDialog} /> : null}
+        {dialog === 'settings' ? <SettingsDialog open onClose={closeDialog} /> : null}
+        {dialog === 'shortcuts' ? <ShortcutsDialog open onClose={closeDialog} /> : null}
+        {dialog === 'import' ? <ImportDialog open onClose={closeDialog} /> : null}
+      </Suspense>
 
       <Dialog
         open={dialog === 'reset'}

@@ -29,6 +29,7 @@ export function TerminalPanel() {
   const requestRestart = useRuntimeStore((state) => state.requestRestart);
   const staticProblems = useDiagnosticsStore((state) => state.staticProblems);
   const runtimeProblems = useDiagnosticsStore((state) => state.runtimeProblems);
+  const markdownProblems = useDiagnosticsStore((state) => state.markdownProblems);
 
   const [entries, setEntries] = useState<TerminalEntry[]>(WELCOME);
   const [value, setValue] = useState('');
@@ -57,7 +58,7 @@ export function TerminalPanel() {
       theme,
       width,
       height,
-      problems: [...staticProblems, ...runtimeProblems],
+      problems: [...staticProblems, ...runtimeProblems, ...markdownProblems],
       logs: logs.length,
       setTheme: (next) => update({ theme: next }),
       setSize: (nextWidth, nextHeight) =>

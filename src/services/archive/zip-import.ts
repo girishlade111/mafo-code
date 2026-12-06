@@ -137,6 +137,13 @@ export async function parseProjectZip(file: File, signal?: AbortSignal): Promise
 
     try {
       const remainingBudget = ZIP_LIMITS.maxDecompressedBytes - totalBytes;
+      if (remainingBudget <= 0) {
+        throw new ZipImportError(
+          `Archive expands beyond the ${Math.round(
+            ZIP_LIMITS.maxDecompressedBytes / (1024 * 1024),
+          )} MB safety limit.`,
+        );
+      }
       const bytes = await readBounded(
         entry,
         Math.min(perFileLimit, remainingBudget),
