@@ -271,6 +271,7 @@ interface WorkspaceState {
   saveError: string | null;
   saveErrorKind: StorageErrorKind | null;
   lastSavedAt: number | null;
+  storageSyncCounter: number;
   saveConflict: {
     kind: ProjectConflictKind;
     projectId: string;
@@ -456,6 +457,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   saveError: null,
   saveErrorKind: null,
   lastSavedAt: null,
+  storageSyncCounter: 0,
   saveConflict: null,
 
   hydrate: () => {
@@ -2231,6 +2233,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       saveErrorKind: null,
       lastSavedAt: result.project.updatedAt,
       saveConflict: null,
+      storageSyncCounter: state.storageSyncCounter + 1,
     });
     return { ok: true };
   },
@@ -2492,6 +2495,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       saveErrorKind: null,
       lastSavedAt: result.project.updatedAt,
       saveConflict: null,
+      storageSyncCounter: state.storageSyncCounter + 1,
     });
     return { ok: true };
   },

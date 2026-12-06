@@ -48,17 +48,20 @@ export function useAutosave(): void {
   const workspace = useWorkspaceStore((state) => state.workspace);
   const activeProjectId = useWorkspaceStore((state) => state.activeProject?.id ?? null);
   const hydrated = useWorkspaceStore((state) => state.hydrated);
+  const storageSyncCounter = useWorkspaceStore((state) => state.storageSyncCounter);
   const lastSignature = useRef<string>('');
   const lastProjectId = useRef<string | null>(null);
+  const lastSyncCounter = useRef<number>(storageSyncCounter);
 
   useEffect(() => {
     if (!hydrated) return undefined;
     const signature = workspaceSignature(workspace);
 
-    // Reset signature baseline cleanly whenever project switches.
-    if (lastProjectId.current !== activeProjectId) {
+    // Reset signature baseline cleanly whenever project switches or reloads from storage.
+    if (lastProjectId.current !== activeProjectId || lastSyncCounter.current !== storageSyncCounter) {
       cancelPendingAutosave();
       lastProjectId.current = activeProjectId;
+      lastSyncCounter.current = storageSyncCounter;
       lastSignature.current = signature;
       return undefined;
     }
