@@ -30,13 +30,17 @@ export function SplitHandle({
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
     draggingRef.current = true;
     startRef.current = {
       position: orientation === 'horizontal' ? event.clientY : event.clientX,
       value,
     };
     setDragging(true);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic or headless pointer events may not support pointer capture.
+    }
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -56,8 +60,12 @@ export function SplitHandle({
 
   const finish = (event: ReactPointerEvent<HTMLDivElement>) => {
     draggingRef.current = false;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore release failures when capture was unavailable.
     }
     setDragging(false);
   };
