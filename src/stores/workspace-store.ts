@@ -96,7 +96,10 @@ let lastNotifiedRemoteSaveAt = 0;
 function enqueueProjectWrite<T>(projectId: string, task: () => Promise<T>): Promise<T> {
   const previous = projectWriteQueues.get(projectId) ?? Promise.resolve();
   const next = previous.catch(() => undefined).then(task);
-  const tracked = next.finally(() => {
+  const tracked = next.then(
+    () => undefined,
+    () => undefined,
+  ).finally(() => {
     if (projectWriteQueues.get(projectId) === tracked) {
       projectWriteQueues.delete(projectId);
     }
