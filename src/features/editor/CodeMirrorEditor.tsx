@@ -60,15 +60,15 @@ export function CodeMirrorEditor({
 
     (async () => {
       const [
-        { EditorView, basicSetup, Keymap },
+        { EditorView, basicSetup, keymap },
         { EditorState, Compartment },
-        { deleteLine, selectNextOccurrence, selectSelectionMatches },
-        { gotoLine },
+        { deleteLine },
+        { gotoLine, selectNextOccurrence, selectSelectionMatches },
         languageExtension,
       ] = await Promise.all([
         import('@codemirror/view').then(async (view) => ({
           EditorView: view.EditorView,
-          Keymap: view.Keymap,
+          keymap: view.keymap,
           basicSetup: (await import('codemirror')).basicSetup,
         })),
         import('@codemirror/state'),
@@ -147,7 +147,7 @@ export function CodeMirrorEditor({
         basicSetup,
         // Extra editor commands on top of basicSetup (which already has
         // find/replace, undo/redo, comment, move/copy line, fold, completion).
-        Keymap.of([
+        keymap.of([
           { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
           { key: 'Mod-Shift-l', run: selectSelectionMatches, preventDefault: true },
           { key: 'Mod-Shift-k', run: deleteLine, preventDefault: true },

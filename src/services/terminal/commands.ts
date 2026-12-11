@@ -1,12 +1,16 @@
 import { APP_VERSION, PREVIEW_PRESETS, PREVIEW_SIZE_LIMITS } from '@/constants/presets';
 import { LANGUAGE_LABEL } from '@/services/project/project-types';
 import { orderedProjectFiles } from '@/services/project/virtual-filesystem';
+import type { EditorFontFamily } from '@/features/settings/preferences';
 import type {
-  EditorFontFamily,
   PanelTab,
   PreviewPreset,
-} from '@/features/settings/preferences';
-import type { Problem, ProjectWorkspace, SaveStatus, TerminalEntryKind, ThemeName } from '@/types';
+  Problem,
+  ProjectWorkspace,
+  SaveStatus,
+  TerminalEntryKind,
+  ThemeName,
+} from '@/types';
 
 export interface TerminalContext {
   workspace: ProjectWorkspace;
@@ -282,7 +286,7 @@ export function executeTerminalCommand(raw: string, context: TerminalContext): T
         return { lines: [errorLine('Usage: goto <line> [column]')] };
       }
       context.gotoLine(activeFile.id, Math.round(line), Number.isFinite(column) ? Math.round(column) : 1);
-      return { lines: linesOf(`Went to ${activeFile.path}:${Math.round(line)}.`)] };
+      return { lines: linesOf(`Went to ${activeFile.path}:${Math.round(line)}.`) };
     }
     case 'find':
     case 'grep': {
@@ -305,7 +309,7 @@ export function executeTerminalCommand(raw: string, context: TerminalContext): T
       }
       if (hits.length === 0) return { lines: linesOf(`No matches for "${needle}".`) };
       const suffix = hits.length >= 40 ? ' (showing first 40)' : '';
-      return { lines: [...hits, { kind: 'system', text: `${hits.length} match${hits.length === 1 ? '' : 'es'}${suffix}.` }] };
+      return { lines: [...hits, { kind: 'system' as const, text: `${hits.length} match${hits.length === 1 ? '' : 'es'}${suffix}.` }] };
     }
     case 'cat': {
       const ref = args.join(' ');
@@ -315,7 +319,9 @@ export function executeTerminalCommand(raw: string, context: TerminalContext): T
       const file = workspace.files[target.id];
       if (!file) return { lines: [errorLine(`No file matches "${ref}".`)] };
       const fileLines = file.content.split('\n');
-      const shown = fileLines.slice(0, 200).map((text) => ({ kind: 'output' as const, text }));
+      const shown: TerminalLine[] = fileLines
+        .slice(0, 200)
+        .map((text) => ({ kind: 'output', text }));
       if (fileLines.length > 200) {
         shown.push({ kind: 'system', text: `... ${fileLines.length - 200} more lines (open the file to see all).` });
       }
