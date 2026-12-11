@@ -141,6 +141,34 @@ export function App() {
         setDialog((current) => (current === 'settings' ? null : 'settings'));
         return;
       }
+      if (key === 'b') {
+        event.preventDefault();
+        const state = useSettingsStore.getState();
+        state.update({ previewOpen: !state.previewOpen });
+        return;
+      }
+      if (key === 'j') {
+        event.preventDefault();
+        const state = useSettingsStore.getState();
+        state.update({ panelOpen: !state.panelOpen });
+        return;
+      }
+      if (event.key === 'Tab') {
+        const wsState = useWorkspaceStore.getState();
+        const order = wsState.workspace.fileOrder.filter(
+          (id) => wsState.workspace.files[id],
+        );
+        if (order.length < 2) return;
+        event.preventDefault();
+        const currentIndex = order.indexOf(wsState.workspace.activeFileId ?? '');
+        const base = currentIndex === -1 ? 0 : currentIndex;
+        const delta = event.shiftKey ? -1 : 1;
+        const nextId = order[(base + delta + order.length) % order.length];
+        if (!nextId) return;
+        wsState.selectFile(nextId);
+        update({ activeFile: nextId });
+        return;
+      }
       if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
         const wsState = useWorkspaceStore.getState();
         const targetId = wsState.workspace.fileOrder[Number(event.key) - 1];

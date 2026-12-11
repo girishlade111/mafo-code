@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { TerminalSquare } from 'lucide-react';
 import { executeTerminalCommand } from '@/services/terminal/commands';
 import { useDiagnosticsStore } from '@/stores/diagnostics-store';
+import { useEditorStore } from '@/stores/editor-store';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
@@ -25,8 +26,23 @@ export function TerminalPanel() {
   const width = useSettingsStore((state) => state.previewWidth);
   const height = useSettingsStore((state) => state.previewHeight);
   const update = useSettingsStore((state) => state.update);
+  const fontSize = useSettingsStore((state) => state.fontSize);
+  const fontFamily = useSettingsStore((state) => state.fontFamily);
+  const tabSize = useSettingsStore((state) => state.tabSize);
+  const wordWrap = useSettingsStore((state) => state.wordWrap);
+  const lineNumbers = useSettingsStore((state) => state.lineNumbers);
+  const panelOpen = useSettingsStore((state) => state.panelOpen);
+  const panelTab = useSettingsStore((state) => state.panelTab);
+  const previewPresetId = useSettingsStore((state) => state.previewPresetId);
   const logs = useRuntimeStore((state) => state.logs);
   const requestRestart = useRuntimeStore((state) => state.requestRestart);
+  const clearLogs = useRuntimeStore((state) => state.clearLogs);
+  const selectFile = useWorkspaceStore((state) => state.selectFile);
+  const createFile = useWorkspaceStore((state) => state.createFile);
+  const duplicateFile = useWorkspaceStore((state) => state.duplicateFile);
+  const setEntryFile = useWorkspaceStore((state) => state.setEntryFile);
+  const saveNow = useWorkspaceStore((state) => state.saveNow);
+  const requestNavigation = useEditorStore((state) => state.requestNavigation);
   const staticProblems = useDiagnosticsStore((state) => state.staticProblems);
   const runtimeProblems = useDiagnosticsStore((state) => state.runtimeProblems);
   const markdownProblems = useDiagnosticsStore((state) => state.markdownProblems);
@@ -60,6 +76,15 @@ export function TerminalPanel() {
       height,
       problems: [...staticProblems, ...runtimeProblems, ...markdownProblems],
       logs: logs.length,
+      fontSize,
+      fontFamily,
+      tabSize,
+      wordWrap,
+      lineNumbers,
+      panelOpen,
+      panelTab,
+      previewPresetId,
+      history,
       setTheme: (next) => update({ theme: next }),
       setSize: (nextWidth, nextHeight) =>
         update({
@@ -69,6 +94,30 @@ export function TerminalPanel() {
         }),
       reload: requestRestart,
       openPanel: (tab) => update({ panelOpen: true, panelTab: tab }),
+      setPanelOpen: (open) => update({ panelOpen: open }),
+      setPreviewOpen: (open) => update({ previewOpen: open }),
+      setPanelTab: (tab) => update({ panelTab: tab }),
+      setPreviewPreset: (preset) =>
+        update({
+          previewPresetId: preset.id,
+          previewWidth: preset.width,
+          previewHeight: preset.height,
+        }),
+      setFontSize: (size) => update({ fontSize: size }),
+      setFontFamily: (family) => update({ fontFamily: family }),
+      setTabSize: (size) => update({ tabSize: size }),
+      setWordWrap: (wrap) => update({ wordWrap: wrap }),
+      setLineNumbers: (show) => update({ lineNumbers: show }),
+      clearLogs,
+      openFile: (fileId) => {
+        selectFile(fileId);
+        update({ activeFile: fileId });
+      },
+      createFile: (path) => createFile(path).path,
+      duplicateFile: (fileId, targetPath) => duplicateFile(fileId, targetPath)?.path ?? null,
+      setEntryFile,
+      saveNow: () => saveNow({ explicit: true }),
+      gotoLine: (fileId, line, column) => requestNavigation(fileId, line, column),
     });
 
     if (result.clear) {

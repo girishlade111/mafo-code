@@ -59,15 +59,23 @@ export function CodeMirrorEditor({
     if (!host) return undefined;
 
     (async () => {
-      const [{ EditorView, basicSetup }, { EditorState, Compartment }, languageExtension] =
-        await Promise.all([
-          import('@codemirror/view').then(async (view) => ({
-            EditorView: view.EditorView,
-            basicSetup: (await import('codemirror')).basicSetup,
-          })),
-          import('@codemirror/state'),
-          LANGUAGE_LOADERS[language](),
-        ]);
+      const [
+        { EditorView, basicSetup, Keymap },
+        { EditorState, Compartment },
+        { deleteLine, selectNextOccurrence, selectSelectionMatches },
+        { gotoLine },
+        languageExtension,
+      ] = await Promise.all([
+        import('@codemirror/view').then(async (view) => ({
+          EditorView: view.EditorView,
+          Keymap: view.Keymap,
+          basicSetup: (await import('codemirror')).basicSetup,
+        })),
+        import('@codemirror/state'),
+        import('@codemirror/commands'),
+        import('@codemirror/search'),
+        LANGUAGE_LOADERS[language](),
+      ]);
       if (cancelled) return;
 
       const themeCompartment = new Compartment();
@@ -137,6 +145,14 @@ export function CodeMirrorEditor({
 
       const extensions: Extension[] = [
         basicSetup,
+        // Extra editor commands on top of basicSetup (which already has
+        // find/replace, undo/redo, comment, move/copy line, fold, completion).
+        Keymap.of([
+          { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
+          { key: 'Mod-Shift-l', run: selectSelectionMatches, preventDefault: true },
+          { key: 'Mod-Shift-k', run: deleteLine, preventDefault: true },
+          { key: 'Mod-Alt-g', run: gotoLine, preventDefault: true },
+        ]),
         languageCompartment.of(languageExtension),
         themeCompartment.of(themeExtension),
         EditorView.updateListener.of((update: ViewUpdate) => {

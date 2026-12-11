@@ -667,7 +667,7 @@ export function EditorPane({
       <div className="editor-hint">
         {isMobileEditor
           ? 'Mobile editor. Tap Preview to test the result.'
-          : 'Ctrl+Enter rerun · Ctrl+S save · Ctrl+1–9 switch files · Right-click or double-click a tab'}
+          : 'Ctrl+Enter rerun · Ctrl+S save · Ctrl+Tab switch files · Ctrl+B preview · Right-click or double-click a tab'}
       </div>
 
       <Dialog
