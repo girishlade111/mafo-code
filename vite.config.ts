@@ -32,6 +32,25 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,woff,woff2}'],
+        // The language workers are large (ts.worker alone is ~5.9 MB). They are
+        // fetched the first time the editor needs them and cached at runtime, so
+        // the install payload stays small instead of downloading everything up front.
+        globIgnores: [
+          '**/ts.worker-*.js',
+          '**/css.worker-*.js',
+          '**/html.worker-*.js',
+          '**/json.worker-*.js',
+        ],
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\/.*worker.*\.js$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'monaco-workers',
+              expiration: { maxEntries: 8 },
+            },
+          },
+        ],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
 interface DialogProps {
@@ -12,6 +12,8 @@ interface DialogProps {
 }
 
 export function Dialog({ open, title, description, wide, onClose, children, footer }: DialogProps) {
+  const titleId = useId();
+  const descriptionId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -78,16 +80,16 @@ export function Dialog({ open, title, description, wide, onClose, children, foot
         className={`dialog${wide ? ' dialog--wide' : ''}`}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="dialog-title"
-        aria-describedby={description ? 'dialog-description' : undefined}
+        aria-labelledby={titleId}
+        aria-describedby={description ? descriptionId : undefined}
       >
         <div className="dialog__header">
           <div>
-            <h2 className="dialog__title" id="dialog-title">
+            <h2 className="dialog__title" id={titleId}>
               {title}
             </h2>
             {description ? (
-              <p className="dialog__description" id="dialog-description">
+              <p className="dialog__description" id={descriptionId}>
                 {description}
               </p>
             ) : null}

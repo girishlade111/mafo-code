@@ -1,10 +1,6 @@
 import * as monaco from 'monaco-editor';
 import type { Environment } from 'monaco-editor';
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
-import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
-import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
-import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
-import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 
 declare global {
   interface Window {
@@ -19,11 +15,33 @@ export function configureMonaco(): void {
   configured = true;
 
   window.MonacoEnvironment = {
-    getWorker(_moduleId, label) {
-      if (label === 'json') return new jsonWorker();
-      if (label === 'html' || label === 'handlebars' || label === 'razor') return new htmlWorker();
-      if (label === 'css' || label === 'scss' || label === 'less') return new cssWorker();
-      if (label === 'typescript' || label === 'javascript') return new tsWorker();
+    // Language workers are fetched on first use instead of bundled into the
+    // initial load. ts.worker alone is ~5.9 MB, so this keeps startup light.
+    async getWorker(_moduleId, label) {
+      if (label === 'json') {
+        const { default: JsonWorker } = await import(
+          'monaco-editor/esm/vs/language/json/json.worker?worker'
+        );
+        return new JsonWorker();
+      }
+      if (label === 'html' || label === 'handlebars' || label === 'razor') {
+        const { default: HtmlWorker } = await import(
+          'monaco-editor/esm/vs/language/html/html.worker?worker'
+        );
+        return new HtmlWorker();
+      }
+      if (label === 'css' || label === 'scss' || label === 'less') {
+        const { default: CssWorker } = await import(
+          'monaco-editor/esm/vs/language/css/css.worker?worker'
+        );
+        return new CssWorker();
+      }
+      if (label === 'typescript' || label === 'javascript') {
+        const { default: TsWorker } = await import(
+          'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
+        );
+        return new TsWorker();
+      }
       return new editorWorker();
     },
   };

@@ -50,6 +50,8 @@ export interface TerminalContext {
   setEntryFile: (fileId: string) => boolean;
   saveNow: () => Promise<boolean>;
   gotoLine: (fileId: string, line: number, column?: number) => void;
+  /** Runs Prettier on a file and returns the terminal lines to print. */
+  formatActiveFile?: (fileId: string) => Promise<TerminalLine[]>;
 }
 
 export interface TerminalLine {
@@ -60,6 +62,8 @@ export interface TerminalLine {
 export interface TerminalResult {
   lines: TerminalLine[];
   clear?: boolean;
+  /** Optional async follow-up; the panel prints its lines when it resolves. */
+  run?: () => Promise<TerminalLine[]>;
 }
 
 const HELP_LINES = [
@@ -77,7 +81,7 @@ const HELP_LINES = [
   '  goto <line> [col]        Go to a line in the active file',
   '  find <text>              Search all files for text',
   '  search <text>            Search all files (up to 60 matches)',
-  '  format                   How to format the active file',
+  '  format                   Format the active file with Prettier',
   '  cat <path>               Print a file (first 200 lines)',
   '  wc [path]                Line/word/byte counts',
   '  problems                 Count problems and show the panel',
@@ -116,8 +120,8 @@ const SHORTCUT_LINES = [
   '  Ctrl+Shift+K      Delete line (editor)',
   '  Ctrl+Alt+G        Go to line (editor)',
   '  Ctrl+F / Ctrl+H   Find / replace (editor)',
-  '  Ctrl+Shift+F      Format document (editor)',
-  '  Ctrl+Shift+F      Search in project (outside editor)',
+  '  Ctrl+Shift+F      Search in project',
+  '  Shift+Alt+F       Format document (editor)',
   '  Ctrl+Shift+P      Command palette',
   '  Ctrl+L            Clear terminal (when focused)',
   '  Esc               Close dialog, menu, or fullscreen preview',
@@ -546,11 +550,19 @@ export function executeTerminalCommand(raw: string, context: TerminalContext): T
     }
     case 'format': {
       if (!activeFile) return { lines: [errorLine('No active file to format.')] };
+      const format = context.formatActiveFile;
+      if (!format) {
+        return {
+          lines: linesOf(
+            `Use Shift+Alt+F in the editor to format ${activeFile.path}.`,
+            'Formatting runs Prettier in the browser and keeps your file local.',
+          ),
+        };
+      }
+      const fileId = activeFile.id;
       return {
-        lines: linesOf(
-          `Use Ctrl+Shift+F in the editor to format ${activeFile.path}.`,
-          'Formatting runs Prettier in the browser and keeps your file local.',
-        ),
+        lines: linesOf(`Formatting ${activeFile.path}...`),
+        run: () => format(fileId),
       };
     }
     case 'version':

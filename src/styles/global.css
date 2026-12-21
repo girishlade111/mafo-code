@@ -2954,3 +2954,88 @@ button.statusbar__item:hover {
   color: var(--text-muted);
   font-size: 12px;
 }
+
+/* Crash screen shown by ErrorBoundary when a render error escapes. */
+.crash-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--overlay-backdrop);
+}
+
+.crash-screen__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(520px, 100%);
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--toolbar-background);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-dialog);
+}
+
+.crash-screen__icon {
+  display: inline-flex;
+  color: var(--error);
+}
+
+.crash-screen__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.crash-screen__text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.crash-screen__detail {
+  margin: 0;
+  padding: 10px;
+  max-height: 140px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--input-background);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.crash-screen__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Skip link: visible only when focused by keyboard. */
+.skip-link {
+  position: absolute;
+  top: -40px;
+  left: 8px;
+  z-index: 300;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: var(--toolbar-background);
+  color: var(--text-primary);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  top: 8px;
+  outline: 1px solid var(--focus-ring);
+}
+
+.workspace:focus {
+  outline: none;
+}

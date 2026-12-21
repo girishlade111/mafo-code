@@ -12,6 +12,8 @@ A fully **client-side HTML, CSS & JavaScript code compiler** — write code, run
 - **Persistent Projects** — all projects are saved automatically to **IndexedDB** (via Dexie.js) in your browser's local storage. Close the tab, come back tomorrow — your work is exactly where you left it.
 - **Themes & Preferences** — editor theme and layout preferences persist in LocalStorage.
 - **ZIP Import / Export** — package a project and share it as a single `.zip` (JSZip), or import an existing one back in.
+- **Single-file HTML export** — export the entry page as one self-contained `.html` file with stylesheets, scripts, and local assets inlined as data URLs.
+- **Integrated terminal** — a small command console for project commands (`files`, `open`, `new`, `format`, `search`, `status`, and more).
 - **100% Client-Side** — no backend, no database, no API calls. The entire tool is static files served to your browser; execution happens in a sandboxed iframe with editor language services running in Web Workers.
 
 ## Tech Stack
@@ -30,7 +32,8 @@ A fully **client-side HTML, CSS & JavaScript code compiler** — write code, run
 | Lucide Icons | Consistent professional interface icons |
 | Sandboxed iframe | HTML, CSS, and JavaScript execution |
 | Web Workers | Editor language services and background processing |
-| Vitest | Essential functionality testing |
+| Vitest | Unit tests |
+| Playwright | End-to-end smoke tests |
 
 ## Privacy
 
@@ -53,8 +56,11 @@ npm run dev
 # Build for production
 npm run build
 
-# Run tests
+# Run unit tests
 npm run test
+
+# Run end-to-end smoke tests (needs Playwright browsers: npx playwright install chromium)
+npm run test:e2e
 ```
 
 Then open the URL Vite prints (usually `http://localhost:5173`).
@@ -64,12 +70,16 @@ Then open the URL Vite prints (usually `http://localhost:5173`).
 ```
 mafo-code/
 ├── src/
-│   ├── components/      # UI components (editor, preview, console panels)
-│   ├── db/              # Dexie.js IndexedDB schema and project persistence
-│   ├── hooks/           # Zustand stores and React hooks
-│   ├── lib/             # Sandboxed iframe runner, ZIP import/export, utilities
-│   ├── workers/         # Web Workers for language services
-│   └── styles/          # CSS variables and modular design system
+│   ├── app/             # App shell, layout, global shortcuts
+│   ├── components/      # Topbar, status bar, dialogs, toasts, error boundary
+│   ├── constants/       # Preview presets, starter files
+│   ├── features/        # Editor, preview, panels, projects, settings, search
+│   ├── hooks/           # Autosave, theme, media query
+│   ├── services/        # Runtime, storage, archive, project, search, format
+│   ├── stores/          # Zustand stores (workspace store + guards)
+│   ├── styles/          # CSS variables and design system
+│   └── types/           # Shared TypeScript types
+├── e2e/                 # Playwright smoke tests
 ├── index.html
 ├── vite.config.ts
 └── package.json
@@ -78,7 +88,3 @@ mafo-code/
 ## License
 
 MIT
-
----
-
-> **Note:** This README ships ahead of the source code. The code repository is being prepared and will be pushed shortly — the feature descriptions above reflect the shipped tool.

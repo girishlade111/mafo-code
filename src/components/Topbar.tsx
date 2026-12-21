@@ -24,6 +24,7 @@ import { useWorkspaceStore } from '@/stores/workspace-store';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import { notify } from '@/stores/notification-store';
 import { exportProjectZip } from '@/services/archive/zip-export';
+import { exportStandaloneHtml } from '@/services/archive/html-export';
 import { formatByteSize } from '@/services/storage/storage-stats';
 
 interface TopbarProps {
@@ -167,6 +168,31 @@ export function Topbar({
       notify('success', `Download started: ${filename}.`);
     } catch {
       notify('error', 'The ZIP export failed. Try again.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const exportHtml = async () => {
+    if (exporting) return;
+    const state = useWorkspaceStore.getState();
+    setExporting(true);
+    setMenuOpen(false);
+    projectButton.current?.focus();
+    try {
+      const { filename, missing } = await exportStandaloneHtml(
+        state.workspace,
+        state.assets,
+        state.activeProject?.name,
+      );
+      notify(
+        missing.length > 0 ? 'warning' : 'success',
+        missing.length > 0
+          ? `Download started: ${filename}. ${missing.length} asset${missing.length === 1 ? '' : 's'} could not be inlined.`
+          : `Download started: ${filename}.`,
+      );
+    } catch {
+      notify('error', 'The single-file HTML export failed. Try again.');
     } finally {
       setExporting(false);
     }
@@ -406,6 +432,16 @@ export function Topbar({
               >
                 <ArrowUpFromLine size={13} strokeWidth={1.8} />
                 Export ZIP
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                disabled={exporting || fileCount === 0}
+                onClick={() => void exportHtml()}
+              >
+                <ArrowUpFromLine size={13} strokeWidth={1.8} />
+                Export single HTML
               </button>
               <button
                 type="button"

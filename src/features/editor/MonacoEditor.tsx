@@ -239,11 +239,12 @@ export function MonacoEditor({
       onProblemsRef.current(collectProblems(registry, filesRef.current));
     });
 
-    // Ctrl/Cmd+Shift+F formats the active file with Prettier (browser-side).
+    // Shift+Alt+F formats the active file with Prettier (browser-side).
+    // Ctrl+Shift+F is reserved for project-wide search (App.tsx).
     editor.addAction({
       id: 'cc-format-document',
       label: 'Format document',
-      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyF],
+      keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF],
       run: () => {
         void formatActiveModel();
       },

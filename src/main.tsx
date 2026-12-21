@@ -58,7 +58,10 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
-  const { App } = await import('@/app/App');
+  const [{ App }, { ErrorBoundary }] = await Promise.all([
+    import('@/app/App'),
+    import('@/components/ErrorBoundary'),
+  ]);
   const container = document.getElementById('root');
   if (!container) {
     throw new Error('Root element not found.');
@@ -66,7 +69,9 @@ async function bootstrap(): Promise<void> {
 
   createRoot(container).render(
     <StrictMode>
-      <App />
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
     </StrictMode>,
   );
 

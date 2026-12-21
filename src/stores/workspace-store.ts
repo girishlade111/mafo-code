@@ -59,7 +59,6 @@ import {
   renameProjectRecord,
   saveProject,
   setActiveProjectIdPref,
-  type ProjectAssetMutations,
   type ProjectConflictKind,
 } from '@/services/storage/workspace-repository';
 import {
@@ -79,89 +78,23 @@ import {
 import { cancelPendingAutosave, flushPendingAutosave } from '@/hooks/useAutosave';
 import { notify } from '@/stores/notification-store';
 import { createId } from '@/utils/id';
+import {
+  appendNavEntry,
+  consumePendingAssetMutations,
+  deletedProjectIds,
+  enqueueProjectWrite,
+  getLastNotifiedRemoteSaveAt,
+  getTabSyncUnsubscribe,
+  inFlightSaves,
+  pendingAssetOps,
+  resetWorkspaceRuntimeGuards,
+  setLastNotifiedRemoteSaveAt,
+  setTabSyncUnsubscribe,
+  stagePendingAssetOps,
+} from '@/stores/workspace-guards';
 
-interface PendingAssetOps {
-  put: Map<string, ProjectAssetRecord>;
-  deleteIds: Set<string>;
-  replaceAll: boolean;
-}
+export { resetWorkspaceRuntimeGuards };
 
-const deletedProjectIds = new Set<string>();
-const inFlightSaves = new Map<string, number>();
-const projectWriteQueues = new Map<string, Promise<unknown>>();
-const pendingAssetOps = new Map<string, PendingAssetOps>();
-let tabSyncUnsubscribe: (() => void) | null = null;
-let lastNotifiedRemoteSaveAt = 0;
-
-function enqueueProjectWrite<T>(projectId: string, task: () => Promise<T>): Promise<T> {
-  const previous = projectWriteQueues.get(projectId) ?? Promise.resolve();
-  const next = previous.catch(() => undefined).then(task);
-  const tracked = next.then(
-    () => undefined,
-    () => undefined,
-  ).finally(() => {
-    if (projectWriteQueues.get(projectId) === tracked) {
-      projectWriteQueues.delete(projectId);
-    }
-  });
-  projectWriteQueues.set(projectId, tracked);
-  return next;
-}
-
-function stagePendingAssetOps(
-  projectId: string,
-  ops: { put?: ProjectAssetRecord[]; deleteIds?: string[]; replaceAll?: boolean },
-): void {
-  let entry = pendingAssetOps.get(projectId);
-  if (!entry || ops.replaceAll) {
-    entry = { put: new Map(), deleteIds: new Set(), replaceAll: Boolean(ops.replaceAll) };
-    pendingAssetOps.set(projectId, entry);
-  }
-  if (ops.deleteIds) {
-    for (const id of ops.deleteIds) {
-      entry.put.delete(id);
-      if (!entry.replaceAll) entry.deleteIds.add(id);
-    }
-  }
-  if (ops.put) {
-    for (const rec of ops.put) {
-      entry.deleteIds.delete(rec.id);
-      entry.put.set(rec.id, rec);
-    }
-  }
-}
-
-function consumePendingAssetMutations(projectId: string): ProjectAssetMutations | undefined {
-  const entry = pendingAssetOps.get(projectId);
-  if (!entry) return undefined;
-  return {
-    put: entry.put.size > 0 ? [...entry.put.values()] : undefined,
-    deleteIds: entry.deleteIds.size > 0 ? [...entry.deleteIds] : undefined,
-    replaceAll: entry.replaceAll || undefined,
-  };
-}
-
-export function resetWorkspaceRuntimeGuards(): void {
-  deletedProjectIds.clear();
-  inFlightSaves.clear();
-  projectWriteQueues.clear();
-  pendingAssetOps.clear();
-  lastNotifiedRemoteSaveAt = 0;
-}
-
-const MAX_NAV_HISTORY = 200;
-
-function appendNavEntry(
-  history: VirtualNavigationEntry[],
-  entry: VirtualNavigationEntry,
-): { navigationHistory: VirtualNavigationEntry[]; navigationIndex: number } {
-  const next = [...history, entry];
-  const trimmed = next.length > MAX_NAV_HISTORY ? next.slice(next.length - MAX_NAV_HISTORY) : next;
-  return {
-    navigationHistory: trimmed,
-    navigationIndex: trimmed.length - 1,
-  };
-}
 
 export function handleRemoteTabMessage(message: TabSyncMessage): void {
   const state = useWorkspaceStore.getState();
@@ -222,9 +155,9 @@ export function handleRemoteTabMessage(message: TabSyncMessage): void {
     if (
       state.activeProject?.id === message.projectId &&
       message.updatedAt > (state.lastSavedAt ?? 0) &&
-      message.updatedAt > lastNotifiedRemoteSaveAt
+      message.updatedAt > getLastNotifiedRemoteSaveAt()
     ) {
-      lastNotifiedRemoteSaveAt = message.updatedAt;
+      setLastNotifiedRemoteSaveAt(message.updatedAt);
       const hasLocalEdits = state.workspace.updatedAt > (state.lastSavedAt ?? 0);
       if (hasLocalEdits) {
         cancelPendingAutosave(message.projectId);
@@ -469,8 +402,8 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   lastDeletedFile: null,
 
   hydrate: () => {
-    if (!tabSyncUnsubscribe) {
-      tabSyncUnsubscribe = subscribeTabSync(handleRemoteTabMessage);
+    if (!getTabSyncUnsubscribe()) {
+      setTabSyncUnsubscribe(subscribeTabSync(handleRemoteTabMessage));
     }
     if (hydrationPromise) return hydrationPromise;
     hydrationPromise = (async () => {

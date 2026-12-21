@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { TerminalSquare } from 'lucide-react';
 import { executeTerminalCommand } from '@/services/terminal/commands';
+import { canFormatLanguage, formatSource } from '@/services/format/formatter';
+import { LANGUAGE_LABEL } from '@/services/project/project-types';
 import { useDiagnosticsStore } from '@/stores/diagnostics-store';
 import { useEditorStore } from '@/stores/editor-store';
 import { useRuntimeStore } from '@/stores/runtime-store';
@@ -118,18 +120,48 @@ export function TerminalPanel() {
       setEntryFile,
       saveNow: () => saveNow({ explicit: true }),
       gotoLine: (fileId, line, column) => requestNavigation(fileId, line, column),
+      formatActiveFile: async (fileId) => {
+        const state = useWorkspaceStore.getState();
+        const file = state.workspace.files[fileId];
+        if (!file) return [{ kind: 'error', text: 'That file is no longer open.' }];
+        if (!canFormatLanguage(file.language)) {
+          return [
+            {
+              kind: 'error',
+              text: `Formatting is not available for ${LANGUAGE_LABEL[file.language]} files.`,
+            },
+          ];
+        }
+        const result = await formatSource(file.content, file.language, {
+          tabSize: useSettingsStore.getState().tabSize,
+        });
+        if (!result.ok) {
+          return [{ kind: 'error', text: result.error ?? 'Could not format this file.' }];
+        }
+        if (!result.changed) {
+          return [{ kind: 'output', text: `${file.path} is already formatted.` }];
+        }
+        state.setFileContent(fileId, result.content);
+        return [{ kind: 'output', text: `Formatted ${file.path}.` }];
+      },
     });
 
     if (result.clear) {
       setEntries([]);
       return;
     }
-    if (result.lines.length === 0) return;
+    if (result.lines.length === 0 && !result.run) return;
     setEntries((items) =>
       [...items, entry('command', command), ...result.lines.map((line) => entry(line.kind, line.text))].slice(
         -400,
       ),
     );
+    if (result.run) {
+      void result.run().then((lines) => {
+        if (lines.length === 0) return;
+        setEntries((items) => [...items, ...lines.map((line) => entry(line.kind, line.text))].slice(-400));
+      });
+    }
   };
 
   const onHistory = (direction: -1 | 1) => {

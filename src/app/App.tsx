@@ -11,6 +11,7 @@ import { PreviewPanel } from '@/features/preview/PreviewPanel';
 import { useAutosave } from '@/hooks/useAutosave';
 import { useTheme } from '@/hooks/useTheme';
 import { exportProjectZip } from '@/services/archive/zip-export';
+import { exportStandaloneHtml } from '@/services/archive/html-export';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
@@ -193,6 +194,25 @@ export function App() {
           void exportProjectZip(state.workspace, Object.values(state.assets), state.activeProject?.name)
             .then((filename) => notify('success', `Download started: ${filename}.`))
             .catch(() => notify('error', 'The ZIP export failed. Try again.'));
+        },
+      },
+      {
+        id: 'export-html',
+        label: 'Export single HTML file',
+        group: 'Project',
+        keywords: 'download standalone inline share',
+        run: () => {
+          const state = useWorkspaceStore.getState();
+          void exportStandaloneHtml(state.workspace, state.assets, state.activeProject?.name)
+            .then(({ filename, missing }) =>
+              notify(
+                missing.length > 0 ? 'warning' : 'success',
+                missing.length > 0
+                  ? `Download started: ${filename}. ${missing.length} asset${missing.length === 1 ? '' : 's'} could not be inlined.`
+                  : `Download started: ${filename}.`,
+              ),
+            )
+            .catch(() => notify('error', 'The single-file HTML export failed. Try again.'));
         },
       },
       {
@@ -390,6 +410,9 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#workspace-main">
+        Skip to workspace
+      </a>
       <Topbar
         onNewProject={() => setDialog('new-project')}
         onOpenProjects={() => setDialog('projects')}
@@ -478,7 +501,7 @@ export function App() {
         </div>
       ) : null}
 
-      <div className="workspace">
+      <main id="workspace-main" className="workspace" tabIndex={-1}>
         <div
           className="editor-column"
           data-visible={!previewOpen || mobileView === 'editor'}
@@ -507,7 +530,7 @@ export function App() {
             </div>
           </>
         )}
-      </div>
+      </main>
 
       {panelOpen ? (
         <>

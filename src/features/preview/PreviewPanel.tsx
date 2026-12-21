@@ -9,6 +9,7 @@ import {
   FileText,
   Globe,
   Home,
+  ExternalLink,
   Maximize2,
   Minimize2,
   Monitor,
@@ -20,6 +21,8 @@ import {
 import { PREVIEW_PRESETS, PREVIEW_SIZE_LIMITS } from '@/constants/presets';
 import { PREVIEW_FRAME_NAME } from '@/main';
 import { listHtmlFiles } from '@/services/project/virtual-filesystem';
+import { buildStandaloneHtml } from '@/services/archive/html-export';
+import { notify } from '@/stores/notification-store';
 import { useRuntimeStore } from '@/stores/runtime-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
@@ -64,6 +67,7 @@ export function PreviewPanel() {
   const { iframeRef, reload, onIframeLoad } = usePreviewEngine();
   const status = useRuntimeStore((state) => state.status);
   const workspace = useWorkspaceStore((state) => state.workspace);
+  const assets = useWorkspaceStore((state) => state.assets);
   const previewBundle = useWorkspaceStore((state) => state.previewBundle);
   const missingPageState = useWorkspaceStore((state) => state.missingPageState);
   const previewMode = useWorkspaceStore((state) => state.previewMode);
@@ -241,6 +245,23 @@ export function PreviewPanel() {
       // Pseudo-fullscreen fallback remains active cleanly.
     }
   }, [fullscreen, enterFullscreenState, exitFullscreenState]);
+
+  const openInNewTab = useCallback(async () => {
+    try {
+      const { html } = await buildStandaloneHtml(workspace, assets);
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const opened = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        URL.revokeObjectURL(url);
+        notify('warning', 'The browser blocked the new tab. Allow pop-ups to open the preview.');
+        return;
+      }
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch {
+      notify('error', 'Could not open the preview in a new tab.');
+    }
+  }, [workspace, assets]);
 
   const applyPreset = (id: string) => {
     setPresetMenuOpen(false);
@@ -607,6 +628,16 @@ export function PreviewPanel() {
               onClick={reload}
             >
               <RefreshCw size={13} strokeWidth={1.8} />
+            </button>
+
+            <button
+              type="button"
+              className="ui-button ui-button--icon ui-button--small"
+              aria-label="Open preview in a new tab"
+              data-tooltip="Open preview in a new tab"
+              onClick={() => void openInNewTab()}
+            >
+              <ExternalLink size={13} strokeWidth={1.8} />
             </button>
           </>
         ) : null}
