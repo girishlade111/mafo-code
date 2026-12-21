@@ -1,5 +1,7 @@
 import type { ProjectFile } from '@/types';
+import { isScriptLanguage } from '@/types';
 import { classifyReference, resolveProjectReference } from '@/services/project/project-paths';
+import { needsTranspile, transpileSource } from './transpiler';
 
 export interface MissingJsModule {
   referencingFile: string;
@@ -30,6 +32,38 @@ export interface ModuleGraphResult {
 const IMPORT_EXPORT_SPECIFIER =
   /(?:^|[;\n\r{}])\s*(?:import(?:\s+[\s\S]*?\s+from\s*|\s*)|export\s+(?:\*(?:\s+as\s+[$\w]+)?|\{[^}]*\})\s+from\s*)(['"])([^'"]+)\1/gm;
 
+const MARKER_PREFIX = '__CC_MODULE_SPECIFIER_';
+const MARKER_SUFFIX = '__';
+
+/**
+ * Resolve a project path to a script-capable file. Extensionless imports
+ * ("../utils/format") fall back to the supported script extensions.
+ */
+function resolveScriptTarget(
+  resolvedPath: string,
+  byPath: ReadonlyMap<string, ProjectFile>,
+): ProjectFile | null {
+  const direct = byPath.get(resolvedPath);
+  if (direct) return isScriptLanguage(direct.language) ? direct : null;
+  const candidates = [
+    '.js',
+    '.mjs',
+    '.jsx',
+    '.ts',
+    '.tsx',
+    '/index.js',
+    '/index.mjs',
+    '/index.jsx',
+    '/index.ts',
+    '/index.tsx',
+  ];
+  for (const suffix of candidates) {
+    const candidate = byPath.get(`${resolvedPath}${suffix}`);
+    if (candidate && isScriptLanguage(candidate.language)) return candidate;
+  }
+  return null;
+}
+
 function findStaticSpecifiers(
   code: string,
 ): Array<{ start: number; end: number; specifier: string }> {
@@ -48,6 +82,65 @@ function findStaticSpecifiers(
     results.push({ start, end, specifier });
   }
   return results;
+}
+
+interface PreparedUnit {
+  code: string;
+  rewrites: ModuleSpecifierRewrite[];
+}
+
+/**
+ * Rewrite local static import/export specifiers to resolved project paths.
+ * For transpiled languages the specifiers are swapped for unique markers before
+ * the transform and located again afterwards, so offsets stay correct even
+ * though JSX/TypeScript transpilation changes the source length.
+ */
+function prepareUnitCode(
+  file: ProjectFile,
+  targets: Array<{ start: number; end: number; resolvedPath: string }>,
+): PreparedUnit {
+  if (targets.length === 0) {
+    const transpiled = transpileSource(file.content, file.language, file.path);
+    return { code: transpiled.code, rewrites: [] };
+  }
+
+  const transpiling = needsTranspile(file.language);
+  let source = file.content;
+  const markers: Array<{ marker: string; resolvedPath: string }> = [];
+
+  // Apply replacements from the end so earlier offsets stay valid.
+  const ordered = [...targets].sort((a, b) => b.start - a.start);
+  ordered.forEach((target, index) => {
+    if (!transpiling) return;
+    const marker = `${MARKER_PREFIX}${index}${MARKER_SUFFIX}`;
+    source = `${source.slice(0, target.start)}${marker}${source.slice(target.end)}`;
+    markers.push({ marker, resolvedPath: target.resolvedPath });
+  });
+
+  if (!transpiling) {
+    const rewrites = [...targets]
+      .sort((a, b) => a.start - b.start)
+      .map((target) => ({
+        start: target.start,
+        end: target.end,
+        resolvedPath: target.resolvedPath,
+      }));
+    return { code: source, rewrites };
+  }
+
+  const transpiled = transpileSource(source, file.language, file.path);
+  const rewrites: ModuleSpecifierRewrite[] = [];
+  for (const entry of markers) {
+    const index = transpiled.code.indexOf(entry.marker);
+    if (index === -1) continue;
+    rewrites.push({
+      start: index,
+      end: index + entry.marker.length,
+      resolvedPath: entry.resolvedPath,
+    });
+  }
+  rewrites.sort((a, b) => a.start - b.start);
+  return { code: transpiled.code, rewrites };
 }
 
 /**
@@ -75,7 +168,7 @@ export function resolveEsModuleGraph(
     dependencyFileIds.add(file.id);
 
     const specifiers = findStaticSpecifiers(file.content);
-    const rewrites: ModuleSpecifierRewrite[] = [];
+    const targets: Array<{ start: number; end: number; resolvedPath: string }> = [];
 
     for (const item of specifiers) {
       const classified = classifyReference(item.specifier, file.path);
@@ -87,13 +180,13 @@ export function resolveEsModuleGraph(
         missingModules.push({ referencingFile: file.path, missingPath: item.specifier });
         continue;
       }
-      const target = byPath.get(resolved);
-      if (!target || target.language !== 'javascript') {
+      const target = resolveScriptTarget(resolved, byPath);
+      if (!target) {
         missingModules.push({ referencingFile: file.path, missingPath: resolved });
         continue;
       }
       visit(target);
-      rewrites.push({
+      targets.push({
         start: item.start,
         end: item.end,
         resolvedPath: target.path,
@@ -102,11 +195,13 @@ export function resolveEsModuleGraph(
 
     visiting.delete(file.path);
     visited.add(file.path);
+
+    const prepared = prepareUnitCode(file, targets);
     modules.push({
       fileId: file.id,
       path: file.path,
-      code: `${file.content}\n//# sourceURL=${file.path}`,
-      rewrites,
+      code: `${prepared.code}\n//# sourceURL=${file.path}`,
+      rewrites: prepared.rewrites,
     });
   }
 
@@ -151,8 +246,8 @@ export function resolveInlineModuleDependencies(
       missingModules.push({ referencingFile: pagePath, missingPath: item.specifier });
       continue;
     }
-    const target = byPath.get(resolved);
-    if (!target || target.language !== 'javascript') {
+    const target = resolveScriptTarget(resolved, byPath);
+    if (!target) {
       missingModules.push({ referencingFile: pagePath, missingPath: resolved });
       continue;
     }

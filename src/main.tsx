@@ -18,7 +18,7 @@ function isRunningInsideOwnPreview(): boolean {
             document
               .querySelector('meta[name="description"]')
               ?.getAttribute('content')
-              ?.includes('Code Compiler'),
+              ?.includes('Mafó Code'),
           )))
     );
   } catch {
@@ -69,6 +69,17 @@ async function bootstrap(): Promise<void> {
       <App />
     </StrictMode>,
   );
+
+  // Offline support: register the generated service worker after first paint.
+  if ('serviceWorker' in navigator && import.meta.env.PROD) {
+    void import('virtual:pwa-register')
+      .then(({ registerSW }) => {
+        registerSW({ immediate: false });
+      })
+      .catch(() => {
+        // Offline caching is best-effort; the app works without it.
+      });
+  }
 }
 
 void bootstrap();

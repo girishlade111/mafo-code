@@ -75,6 +75,9 @@ const LANGUAGES: ReadonlySet<ProjectLanguage> = new Set<ProjectLanguage>([
   'html',
   'css',
   'javascript',
+  'jsx',
+  'typescript',
+  'tsx',
   'json',
   'markdown',
 ]);

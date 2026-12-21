@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Braces,
   Check,
@@ -34,12 +34,19 @@ import { notify } from '@/stores/notification-store';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { Dialog } from '@/components/Dialog';
 import { CodeMirrorEditor } from './CodeMirrorEditor';
-import { MonacoEditor } from './MonacoEditor';
+
+// Monaco is heavy (~3.8 MB); load it only when the desktop editor actually mounts.
+const MonacoEditor = lazy(() =>
+  import('./MonacoEditor').then((module) => ({ default: module.MonacoEditor })),
+);
 
 const LANGUAGE_ICONS: Record<ProjectLanguage, typeof FileCode2> = {
   html: FileCode2,
   css: Hash,
   javascript: Braces,
+  jsx: Braces,
+  typescript: Braces,
+  tsx: Braces,
   json: FileJson,
   markdown: FileText,
 };
@@ -80,6 +87,7 @@ export function EditorPane({
   const renameFile = useWorkspaceStore((state) => state.renameFile);
   const duplicateFile = useWorkspaceStore((state) => state.duplicateFile);
   const deleteFile = useWorkspaceStore((state) => state.deleteFile);
+  const moveFile = useWorkspaceStore((state) => state.moveFile);
   const selectWorkspaceFile = useWorkspaceStore((state) => state.selectFile);
   const setEntryFile = useWorkspaceStore((state) => state.setEntryFile);
 
@@ -114,6 +122,8 @@ export function EditorPane({
   const [fileFilter, setFileFilter] = useState('');
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [scrollState, setScrollState] = useState({ left: false, right: false });
+  const [dragFileId, setDragFileId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const actionsRef = useRef<HTMLDivElement | null>(null);
@@ -255,12 +265,26 @@ export function EditorPane({
 
   const confirmDelete = () => {
     if (!deleteTarget) return;
+    const removedPath = deleteTarget.path;
     deleteFile(deleteTarget.id);
     const next = useWorkspaceStore.getState().workspace;
     update({ activeFile: next.activeFileId ?? '' });
     setDeleteTarget(null);
     setActionsOpen(false);
     setContextMenu(null);
+    notify('info', `Deleted ${removedPath}.`, {
+      label: 'Undo',
+      run: () => {
+        const ok = useWorkspaceStore.getState().undoDeleteFile();
+        if (ok) {
+          const restored = useWorkspaceStore.getState().workspace;
+          update({ activeFile: restored.activeFileId ?? '' });
+          notify('success', `Restored ${removedPath}.`);
+        } else {
+          notify('warning', 'Nothing to restore.');
+        }
+      },
+    });
   };
 
   const scrollTabsBy = (delta: number) => {
@@ -316,6 +340,33 @@ export function EditorPane({
                 style={{ ['--tab-accent' as string]: LANGUAGE_COLOR_VAR[file.language] }}
                 onClick={() => selectFile(file.id)}
                 onDoubleClick={() => openPathDialog('rename', file)}
+                draggable
+                onDragStart={(event) => {
+                  setDragFileId(file.id);
+                  event.dataTransfer.effectAllowed = 'move';
+                  event.dataTransfer.setData('text/plain', file.id);
+                }}
+                onDragEnd={() => {
+                  setDragFileId(null);
+                  setDropTargetId(null);
+                }}
+                onDragOver={(event) => {
+                  if (!dragFileId || dragFileId === file.id) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  if (dropTargetId !== file.id) setDropTargetId(file.id);
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  const sourceId = dragFileId ?? event.dataTransfer.getData('text/plain');
+                  const targetIndex = files.findIndex((item) => item.id === file.id);
+                  if (sourceId && targetIndex >= 0) {
+                    moveFile(sourceId, targetIndex);
+                  }
+                  setDragFileId(null);
+                  setDropTargetId(null);
+                }}
+                data-drop-target={dropTargetId === file.id ? 'true' : undefined}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   const x = Math.min(event.clientX, window.innerWidth - 208);
@@ -642,26 +693,34 @@ export function EditorPane({
             }}
           />
         ) : (
-          <MonacoEditor
-            projectId={workspace.id}
-            files={files}
-            activeFileId={activeFile.id}
-            theme={theme}
-            settings={{
-              fontSize,
-              fontFamily,
-              tabSize,
-              wordWrap,
-              lineNumbers,
-              minimap,
-              autoCloseBrackets,
-              autoIndent,
-            }}
-            navigation={navigation}
-            onChange={setFileContent}
-            onCursorChange={setPosition}
-            onProblems={setStaticProblems}
-          />
+          <Suspense
+            fallback={
+              <div className="editor-loading" role="status" aria-live="polite">
+                Loading editor…
+              </div>
+            }
+          >
+            <MonacoEditor
+              projectId={workspace.id}
+              files={files}
+              activeFileId={activeFile.id}
+              theme={theme}
+              settings={{
+                fontSize,
+                fontFamily,
+                tabSize,
+                wordWrap,
+                lineNumbers,
+                minimap,
+                autoCloseBrackets,
+                autoIndent,
+              }}
+              navigation={navigation}
+              onChange={setFileContent}
+              onCursorChange={setPosition}
+              onProblems={setStaticProblems}
+            />
+          </Suspense>
         )}
       </div>
       <div className="editor-hint">
@@ -679,7 +738,7 @@ export function EditorPane({
               ? 'Duplicate file'
               : 'Rename file'
         }
-        description="Paths keep their case and folders. Supported: .html, .htm, .css, .js, .mjs, .json, .md, .markdown."
+        description="Paths keep their case and folders. Supported: .html, .htm, .css, .js, .mjs, .jsx, .ts, .tsx, .json, .md, .markdown."
         onClose={() => setPathDialog(null)}
         footer={
           <>
@@ -743,7 +802,7 @@ export function EditorPane({
         title="Delete file?"
         description={
           deleteTarget
-            ? `${deleteTarget.path} will be removed from the workspace. This cannot be undone.`
+            ? `${deleteTarget.path} will be removed from the workspace. You can undo right after from the toast.`
             : undefined
         }
         onClose={() => setDeleteTarget(null)}

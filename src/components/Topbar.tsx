@@ -188,7 +188,7 @@ export function Topbar({
         <span className="topbar__mark" aria-hidden="true">
           <Code2 size={12} strokeWidth={1.9} />
         </span>
-        <span className="topbar__name">Code Compiler</span>
+        <span className="topbar__name">Mafó Code</span>
         <span className="topbar__label" style={{ color: 'var(--text-muted)', fontSize: 10 }}>
           {workspaceSummary}
         </span>

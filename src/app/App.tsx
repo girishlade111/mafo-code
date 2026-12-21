@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { SplitHandle } from '@/components/SplitHandle';
 import { StatusBar } from '@/components/StatusBar';
@@ -15,6 +15,7 @@ import { useRuntimeStore } from '@/stores/runtime-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useWorkspaceStore } from '@/stores/workspace-store';
 import { notify } from '@/stores/notification-store';
+import type { PaletteCommand } from '@/features/palette/CommandPalette';
 
 const ImportDialog = lazy(() =>
   import('@/features/archive/ImportDialog').then((m) => ({ default: m.ImportDialog })),
@@ -34,6 +35,12 @@ const SettingsDialog = lazy(() =>
 const ShortcutsDialog = lazy(() =>
   import('@/features/settings/ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog })),
 );
+const GlobalSearchDialog = lazy(() =>
+  import('@/features/search/GlobalSearchDialog').then((m) => ({ default: m.GlobalSearchDialog })),
+);
+const CommandPalette = lazy(() =>
+  import('@/features/palette/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
 
 const PANEL_MIN = 120;
 const PANEL_MAX = 520;
@@ -46,6 +53,7 @@ type DialogName =
   | 'shortcuts'
   | 'import'
   | 'reset'
+  | 'search'
   | null;
 
 export function App() {
@@ -75,6 +83,7 @@ export function App() {
 
   const [dialog, setDialog] = useState<DialogName>(null);
   const [resetting, setResetting] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const closeDialog = useCallback(() => setDialog(null), []);
 
   useEffect(() => {
@@ -105,8 +114,175 @@ export function App() {
     };
   }, []);
 
+  // Warn before leaving when there are edits the autosave has not flushed yet.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const ws = useWorkspaceStore.getState();
+      if (ws.saveStatus === 'saving' || ws.saveStatus === 'error') {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
   const runPreview = useCallback(() => {
     requestRestart();
+  }, [requestRestart]);
+
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    const ws = useWorkspaceStore.getState();
+    const settings = useSettingsStore.getState();
+    const commands: PaletteCommand[] = [
+      {
+        id: 'save',
+        label: 'Save project',
+        hint: 'Ctrl+S',
+        group: 'Project',
+        keywords: 'write persist',
+        run: () => {
+          const state = useWorkspaceStore.getState();
+          if (!state.activeProject) return;
+          void state
+            .saveNow({ explicit: true })
+            .then((ok) =>
+              notify(
+                ok ? 'success' : 'warning',
+                ok ? 'Project saved locally.' : 'Could not save the project.',
+              ),
+            );
+        },
+      },
+      {
+        id: 'run',
+        label: 'Reload preview',
+        hint: 'Ctrl+Enter',
+        group: 'Preview',
+        keywords: 'run refresh restart',
+        run: () => requestRestart(),
+      },
+      {
+        id: 'new-project',
+        label: 'New project…',
+        group: 'Project',
+        keywords: 'create start',
+        run: () => setDialog('new-project'),
+      },
+      {
+        id: 'open-projects',
+        label: 'Open project…',
+        group: 'Project',
+        keywords: 'switch recent manage',
+        run: () => setDialog('projects'),
+      },
+      {
+        id: 'import',
+        label: 'Import project…',
+        group: 'Project',
+        keywords: 'zip folder upload',
+        run: () => setDialog('import'),
+      },
+      {
+        id: 'export',
+        label: 'Export ZIP',
+        group: 'Project',
+        keywords: 'download backup archive',
+        run: () => {
+          const state = useWorkspaceStore.getState();
+          void exportProjectZip(state.workspace, Object.values(state.assets), state.activeProject?.name)
+            .then((filename) => notify('success', `Download started: ${filename}.`))
+            .catch(() => notify('error', 'The ZIP export failed. Try again.'));
+        },
+      },
+      {
+        id: 'assets',
+        label: 'Project assets…',
+        group: 'Project',
+        keywords: 'images fonts media',
+        run: () => setDialog('assets'),
+      },
+      {
+        id: 'search',
+        label: 'Search in project…',
+        hint: 'Ctrl+Shift+F',
+        group: 'Navigate',
+        keywords: 'find grep files text',
+        run: () => setDialog('search'),
+      },
+      {
+        id: 'settings',
+        label: 'Open settings',
+        hint: 'Ctrl+,',
+        group: 'View',
+        keywords: 'preferences options',
+        run: () => setDialog('settings'),
+      },
+      {
+        id: 'shortcuts',
+        label: 'Keyboard shortcuts',
+        group: 'View',
+        keywords: 'keys help',
+        run: () => setDialog('shortcuts'),
+      },
+      {
+        id: 'toggle-panel',
+        label: 'Toggle developer panel',
+        hint: 'Ctrl+`',
+        group: 'View',
+        keywords: 'console problems terminal',
+        run: () => {
+          const state = useSettingsStore.getState();
+          state.update({ panelOpen: !state.panelOpen });
+        },
+      },
+      {
+        id: 'toggle-preview',
+        label: 'Toggle preview pane',
+        hint: 'Ctrl+B',
+        group: 'View',
+        keywords: 'split layout',
+        run: () => {
+          const state = useSettingsStore.getState();
+          state.update({ previewOpen: !state.previewOpen });
+        },
+      },
+      {
+        id: 'toggle-theme',
+        label: `Switch to ${settings.theme === 'dark' ? 'light' : 'dark'} theme`,
+        group: 'View',
+        keywords: 'dark light appearance',
+        run: () => {
+          const state = useSettingsStore.getState();
+          state.update({ theme: state.theme === 'dark' ? 'light' : 'dark' });
+        },
+      },
+      {
+        id: 'reset-project',
+        label: 'Reset current project…',
+        group: 'Project',
+        keywords: 'starter template clear',
+        run: () => setDialog('reset'),
+      },
+    ];
+
+    for (const file of ws.workspace.fileOrder) {
+      const fileMeta = ws.workspace.files[file];
+      if (!fileMeta) continue;
+      commands.push({
+        id: `open-file:${fileMeta.id}`,
+        label: `Open ${fileMeta.path}`,
+        group: 'Files',
+        keywords: `file tab ${fileMeta.path}`,
+        run: () => {
+          const state = useWorkspaceStore.getState();
+          state.selectFile(fileMeta.id);
+          useSettingsStore.getState().update({ activeFile: fileMeta.id });
+        },
+      });
+    }
+
+    return commands;
   }, [requestRestart]);
 
   useEffect(() => {
@@ -114,6 +290,16 @@ export function App() {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       const key = event.key.toLowerCase();
 
+      if (key === 's' && event.shiftKey) {
+        event.preventDefault();
+        setDialog('search');
+        return;
+      }
+      if (key === 'p' && event.shiftKey) {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+        return;
+      }
       if (key === 's') {
         event.preventDefault();
         const ws = useWorkspaceStore.getState();
@@ -359,6 +545,14 @@ export function App() {
         {dialog === 'settings' ? <SettingsDialog open onClose={closeDialog} /> : null}
         {dialog === 'shortcuts' ? <ShortcutsDialog open onClose={closeDialog} /> : null}
         {dialog === 'import' ? <ImportDialog open onClose={closeDialog} /> : null}
+        {dialog === 'search' ? <GlobalSearchDialog open onClose={closeDialog} /> : null}
+        {paletteOpen ? (
+          <CommandPalette
+            open
+            commands={paletteCommands}
+            onClose={() => setPaletteOpen(false)}
+          />
+        ) : null}
       </Suspense>
 
       <Dialog

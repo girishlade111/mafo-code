@@ -39,6 +39,9 @@ const LANGUAGE_ICONS: Record<ProjectLanguage, typeof FileCode2> = {
   html: FileCode2,
   css: Hash,
   javascript: Braces,
+  jsx: Braces,
+  typescript: Braces,
+  tsx: Braces,
   json: FileJson,
   markdown: FileText,
 };

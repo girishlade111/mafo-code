@@ -1,5 +1,7 @@
 import type { ProjectAssetMeta, ProjectFile, ProjectWorkspace, SourceFiles } from '@/types';
+import { isScriptLanguage } from '@/types';
 import { classifyReference, resolveProjectReference } from '@/services/project/project-paths';
+import { transpileSource } from './transpiler';
 import { isLegacyThreeFileWorkspace, LEGACY_FILE_IDS } from '@/services/project/virtual-filesystem';
 import { createId } from '@/utils/id';
 import { resolveCssStylesheet, rewriteCssUrls } from './css-resolver';
@@ -463,7 +465,7 @@ export function composePreviewDocument(input: ComposePreviewInput): ComposedPrev
 
     const resolved = resolveProjectReference(src, pageFile.path);
     const jsFile = resolved ? byPath.get(resolved) : null;
-    if (!jsFile || jsFile.language !== 'javascript') {
+    if (!jsFile || !isScriptLanguage(jsFile.language)) {
       missingResources.push({
         referencingFile: pageFile.path,
         missingPath: resolved ?? src,
@@ -504,10 +506,11 @@ export function composePreviewDocument(input: ComposePreviewInput): ComposedPrev
     scriptFileIds.add(jsFile.id);
     if (hasDefer || hasAsync) {
       if (!moduleUnitsMap.has(jsFile.path)) {
+        const transpiled = transpileSource(jsFile.content, jsFile.language, jsFile.path);
         moduleUnitsMap.set(jsFile.path, {
           fileId: jsFile.id,
           path: jsFile.path,
-          code: `${jsFile.content}\n//# sourceURL=${jsFile.path}`,
+          code: `${transpiled.code}\n//# sourceURL=${jsFile.path}`,
           rewrites: [],
         });
       }
@@ -528,8 +531,9 @@ export function composePreviewDocument(input: ComposePreviewInput): ComposedPrev
     const inlineScript = doc.createElement('script');
     inlineScript.setAttribute('data-code-compiler', 'user-script');
     inlineScript.setAttribute('data-cc-script-path', jsFile.path);
-    inlineScript.textContent = jsFile.content.trim()
-      ? `${escapeScriptText(jsFile.content)}\n//# sourceURL=${jsFile.path}`
+    const transpiled = transpileSource(jsFile.content, jsFile.language, jsFile.path);
+    inlineScript.textContent = transpiled.code.trim()
+      ? `${escapeScriptText(transpiled.code)}\n//# sourceURL=${jsFile.path}`
       : '';
     node.replaceWith(inlineScript);
   });
@@ -559,7 +563,8 @@ export function composePreviewDocument(input: ComposePreviewInput): ComposedPrev
       const script = doc.createElement('script');
       script.setAttribute('data-code-compiler', 'user-script');
       script.setAttribute('data-cc-script-path', jsFile.path);
-      script.textContent = `${escapeScriptText(jsFile.content)}\n//# sourceURL=${jsFile.path}`;
+      const transpiled = transpileSource(jsFile.content, jsFile.language, jsFile.path);
+      script.textContent = `${escapeScriptText(transpiled.code)}\n//# sourceURL=${jsFile.path}`;
       doc.body.appendChild(script);
     }
   }

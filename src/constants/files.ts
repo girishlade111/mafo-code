@@ -3,12 +3,12 @@ export const DEFAULT_HTML = `<!DOCTYPE html>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Code Compiler Demo</title>
+    <title>Mafó Code Demo</title>
   </head>
   <body>
     <main class="demo">
       <header class="demo__header">
-        <p class="demo__eyebrow">Code Compiler</p>
+        <p class="demo__eyebrow">Mafó Code</p>
         <h1>Build something small.</h1>
         <p class="demo__lede">
           Edit the project files. The preview updates as you type.
@@ -178,5 +178,5 @@ decrementButton?.addEventListener("click", () => {
   console.log("Count:", count);
 });
 
-console.log("Code Compiler demo ready.");
+console.log("Mafó Code demo ready.");
 `;

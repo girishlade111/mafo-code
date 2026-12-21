@@ -295,6 +295,13 @@ interface WorkspaceState {
   renameFile: (fileId: string, path: string) => ProjectFile;
   duplicateFile: (fileId: string, targetPath?: string) => ProjectFile | null;
   deleteFile: (fileId: string) => boolean;
+  /** Restore the most recently deleted file (single-level undo). */
+  undoDeleteFile: () => boolean;
+  /** Move a file to a new position in the tab order. */
+  moveFile: (fileId: string, targetIndex: number) => boolean;
+  /** Last deleted file, kept for the undo toast. */
+  lastDeletedFile: { file: ProjectFile; index: number; projectId: string } | null;
+  clearLastDeletedFile: () => void;
   selectFile: (fileId: string) => void;
   setActiveFile: (fileId: string) => void;
   setPreviewMode: (mode: PreviewMode) => boolean;
@@ -459,6 +466,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   lastSavedAt: null,
   storageSyncCounter: 0,
   saveConflict: null,
+  lastDeletedFile: null,
 
   hydrate: () => {
     if (!tabSyncUnsubscribe) {
@@ -781,6 +789,73 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
           ? 'website'
           : state.previewMode,
       activeProject: syncActiveProjectMeta(state.activeProject, repaired, state.assets),
+      lastDeletedFile: {
+        file,
+        index: oldIndex < 0 ? state.workspace.fileOrder.length : oldIndex,
+        projectId: state.workspace.id,
+      },
+    });
+    return true;
+  },
+
+  clearLastDeletedFile: () => set({ lastDeletedFile: null }),
+
+  undoDeleteFile: () => {
+    const state = get();
+    const pending = state.lastDeletedFile;
+    if (!pending) return false;
+    if (pending.projectId !== state.workspace.id) {
+      set({ lastDeletedFile: null });
+      return false;
+    }
+    if (state.workspace.files[pending.file.id]) {
+      set({ lastDeletedFile: null });
+      return false;
+    }
+    const restored: ProjectFile = {
+      ...pending.file,
+      revision: (pending.file.revision || 1) + 1,
+      updatedAt: Date.now(),
+    };
+    const files = { ...state.workspace.files, [restored.id]: restored };
+    const fileOrder = [...state.workspace.fileOrder];
+    const insertAt = Math.min(Math.max(0, pending.index), fileOrder.length);
+    if (!fileOrder.includes(restored.id)) {
+      fileOrder.splice(insertAt, 0, restored.id);
+    }
+    const workspace = repairWorkspace({
+      ...state.workspace,
+      files,
+      fileOrder,
+      activeFileId: restored.id,
+      updatedAt: Date.now(),
+    });
+    set({
+      ...present(workspace, state.assets),
+      lastDeletedFile: null,
+      activeProject: syncActiveProjectMeta(state.activeProject, workspace, state.assets),
+    });
+    return true;
+  },
+
+  moveFile: (fileId, targetIndex) => {
+    const state = get();
+    if (!state.workspace.files[fileId]) return false;
+    const fileOrder = state.workspace.fileOrder.filter((id) => Boolean(state.workspace.files[id]));
+    const fromIndex = fileOrder.indexOf(fileId);
+    if (fromIndex === -1) return false;
+    const clamped = Math.min(Math.max(0, Math.round(targetIndex)), fileOrder.length - 1);
+    if (clamped === fromIndex) return false;
+    fileOrder.splice(fromIndex, 1);
+    fileOrder.splice(clamped, 0, fileId);
+    const workspace: ProjectWorkspace = {
+      ...state.workspace,
+      fileOrder,
+      updatedAt: Date.now(),
+    };
+    set({
+      ...present(workspace, state.assets),
+      activeProject: syncActiveProjectMeta(state.activeProject, workspace, state.assets),
     });
     return true;
   },

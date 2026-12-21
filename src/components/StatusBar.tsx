@@ -116,7 +116,7 @@ export function StatusBar({ onOpenShortcuts, onOpenProjects }: StatusBarProps) {
         <span className="statusbar__separator statusbar__item--optional" aria-hidden="true" />
         <span
           className="statusbar__item statusbar__item--secondary statusbar__item--optional"
-          title={import.meta.env.DEV ? 'Runtime: Phase 03E.2 dev' : `Code Compiler v${APP_VERSION}`}
+          title={import.meta.env.DEV ? 'Runtime: Phase 03E.2 dev' : `Mafó Code v${APP_VERSION}`}
         >
           v{APP_VERSION}
           {import.meta.env.DEV ? ' (03E.2)' : ''}

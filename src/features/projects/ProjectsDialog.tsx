@@ -237,7 +237,7 @@ function ProjectsSession({
       setSelectedIds(new Set());
       setConfirmDeleteAll(false);
       await loadStorageInfo();
-      notify('success', 'Deleted all saved Code Compiler projects.');
+      notify('success', 'Deleted all saved Mafó Code projects.');
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not delete projects.');
     } finally {
@@ -430,7 +430,7 @@ function ProjectsSession({
       {confirmDeleteAll ? (
         <div className="dialog-note dialog-note--error" role="alertdialog" style={{ marginTop: 10 }}>
           <div>
-            Delete all {projects.length} saved Code Compiler projects and stored assets? Your UI
+            Delete all {projects.length} saved Mafó Code projects and stored assets? Your UI
             theme and editor preferences are preserved.
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, justifyContent: 'flex-end' }}>

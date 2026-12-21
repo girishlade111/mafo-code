@@ -1,6 +1,26 @@
 export type ThemeName = 'dark' | 'light';
 
-export type ProjectLanguage = 'html' | 'css' | 'javascript' | 'json' | 'markdown';
+export type ProjectLanguage =
+  | 'html'
+  | 'css'
+  | 'javascript'
+  | 'jsx'
+  | 'typescript'
+  | 'tsx'
+  | 'json'
+  | 'markdown';
+
+/** Languages that execute as script in the preview (after optional transpilation). */
+export const SCRIPT_LANGUAGES: readonly ProjectLanguage[] = [
+  'javascript',
+  'jsx',
+  'typescript',
+  'tsx',
+];
+
+export function isScriptLanguage(language: ProjectLanguage): boolean {
+  return SCRIPT_LANGUAGES.includes(language);
+}
 
 export type AssetCategory = 'image' | 'svg' | 'font' | 'video' | 'audio';
 

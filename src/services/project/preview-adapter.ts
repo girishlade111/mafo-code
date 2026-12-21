@@ -1,4 +1,5 @@
 import type { ProjectAssetMeta, ProjectFile, ProjectWorkspace, SourceFiles } from '@/types';
+import { isScriptLanguage } from '@/types';
 import { resolveProjectReference } from './project-paths';
 import { isLegacyThreeFileWorkspace, LEGACY_FILE_IDS, orderedProjectFiles } from './virtual-filesystem';
 import { resolveCssStylesheet } from '@/services/runtime/css-resolver';
@@ -90,7 +91,7 @@ function rewriteEntryHtml(
     if (!src || isExternal(src)) return tag;
     const resolved = resolveProjectReference(src, entryPath);
     const file = resolved ? byPath.get(resolved) : null;
-    if (!file || file.language !== 'javascript') {
+    if (!file || !isScriptLanguage(file.language)) {
       if (resolved) missingReferences.add(resolved);
       return tag;
     }

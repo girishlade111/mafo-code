@@ -8,6 +8,8 @@ import type {
 } from '@/types';
 import { FONT_FAMILY_STACKS, type Preferences } from '@/features/settings/preferences';
 import { LANGUAGE_LABEL, MONACO_LANGUAGE } from '@/services/project/project-types';
+import { canFormatLanguage, formatSource } from '@/services/format/formatter';
+import { notify } from '@/stores/notification-store';
 import { configureMonaco, monaco, MONACO_THEME } from './monaco-setup';
 
 interface MonacoEditorProps {
@@ -111,11 +113,56 @@ export function MonacoEditor({
   const onChangeRef = useRef(onChange);
   const onCursorRef = useRef(onCursorChange);
   const onProblemsRef = useRef(onProblems);
+  const settingsRef = useRef(settings);
 
   filesRef.current = files;
   onChangeRef.current = onChange;
   onCursorRef.current = onCursorChange;
   onProblemsRef.current = onProblems;
+  settingsRef.current = settings;
+
+  const formatActiveModel = async () => {
+    const editor = editorRef.current;
+    const registry = modelsRef.current;
+    if (!editor || !registry) return;
+    const model = editor.getModel();
+    if (!model) return;
+    const fileId = findFileId(registry, model);
+    if (!fileId) return;
+    const file = filesRef.current.find((item) => item.id === fileId);
+    if (!file) return;
+    if (!canFormatLanguage(file.language)) {
+      notify('info', `Formatting is not available for ${LANGUAGE_LABEL[file.language]} files.`);
+      return;
+    }
+    const result = await formatSource(model.getValue(), file.language, {
+      tabSize: settingsRef.current.tabSize,
+    });
+    if (!result.ok) {
+      notify('error', result.error ?? 'Could not format this file.');
+      return;
+    }
+    if (!result.changed) {
+      notify('info', 'Already formatted.');
+      return;
+    }
+    const position = editor.getPosition();
+    const selection = editor.getSelection();
+    suppressChangeRef.current = true;
+    try {
+      model.pushEditOperations(
+        [],
+        [{ range: model.getFullModelRange(), text: result.content }],
+        () => null,
+      );
+    } finally {
+      suppressChangeRef.current = false;
+    }
+    onChangeRef.current(fileId, result.content);
+    if (position) editor.setPosition(position);
+    if (selection) editor.setSelection(selection);
+    notify('success', `Formatted ${file.path}.`);
+  };
 
   useEffect(() => {
     configureMonaco();
@@ -190,6 +237,16 @@ export function MonacoEditor({
       const registry = modelsRef.current;
       if (!registry) return;
       onProblemsRef.current(collectProblems(registry, filesRef.current));
+    });
+
+    // Ctrl/Cmd+Shift+F formats the active file with Prettier (browser-side).
+    editor.addAction({
+      id: 'cc-format-document',
+      label: 'Format document',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyF],
+      run: () => {
+        void formatActiveModel();
+      },
     });
 
     onProblemsRef.current(collectProblems(models, filesRef.current));

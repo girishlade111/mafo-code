@@ -76,6 +76,8 @@ const HELP_LINES = [
   '  save                     Save the project now',
   '  goto <line> [col]        Go to a line in the active file',
   '  find <text>              Search all files for text',
+  '  search <text>            Search all files (up to 60 matches)',
+  '  format                   How to format the active file',
   '  cat <path>               Print a file (first 200 lines)',
   '  wc [path]                Line/word/byte counts',
   '  problems                 Count problems and show the panel',
@@ -114,6 +116,9 @@ const SHORTCUT_LINES = [
   '  Ctrl+Shift+K      Delete line (editor)',
   '  Ctrl+Alt+G        Go to line (editor)',
   '  Ctrl+F / Ctrl+H   Find / replace (editor)',
+  '  Ctrl+Shift+F      Format document (editor)',
+  '  Ctrl+Shift+F      Search in project (outside editor)',
+  '  Ctrl+Shift+P      Command palette',
   '  Ctrl+L            Clear terminal (when focused)',
   '  Esc               Close dialog, menu, or fullscreen preview',
 ];
@@ -510,8 +515,46 @@ export function executeTerminalCommand(raw: string, context: TerminalContext): T
           .map((item, index) => ({ kind: 'output' as const, text: `${index + 1}. ${item}` })),
       };
     }
+    case 'search':
+    case 'findall': {
+      const needle = args.join(' ');
+      if (!needle) return { lines: [errorLine('Usage: search <text>')] };
+      const lower = needle.toLowerCase();
+      const hits: TerminalLine[] = [];
+      for (const file of files) {
+        file.content.split('\n').forEach((text, index) => {
+          if (hits.length >= 60) return;
+          if (text.toLowerCase().includes(lower)) {
+            hits.push({
+              kind: 'output',
+              text: `${file.path}:${index + 1}: ${text.trim().slice(0, 160)}`,
+            });
+          }
+        });
+        if (hits.length >= 60) break;
+      }
+      if (hits.length === 0) return { lines: linesOf(`No matches for "${needle}".`) };
+      return {
+        lines: [
+          ...hits,
+          {
+            kind: 'system' as const,
+            text: `${hits.length} match${hits.length === 1 ? '' : 'es'}${hits.length >= 60 ? ' (showing first 60)' : ''}.`,
+          },
+        ],
+      };
+    }
+    case 'format': {
+      if (!activeFile) return { lines: [errorLine('No active file to format.')] };
+      return {
+        lines: linesOf(
+          `Use Ctrl+Shift+F in the editor to format ${activeFile.path}.`,
+          'Formatting runs Prettier in the browser and keeps your file local.',
+        ),
+      };
+    }
     case 'version':
-      return { lines: linesOf(`Code Compiler ${APP_VERSION}`) };
+      return { lines: linesOf(`Mafó Code ${APP_VERSION}`) };
     case 'date':
       return { lines: linesOf(new Date().toLocaleString()) };
     default:

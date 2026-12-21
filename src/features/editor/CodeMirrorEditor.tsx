@@ -23,6 +23,14 @@ const LANGUAGE_LOADERS: Record<ProjectLanguage, () => Promise<Extension>> = {
   css: () => import('@codemirror/lang-css').then((module) => module.css()),
   javascript: () =>
     import('@codemirror/lang-javascript').then((module) => module.javascript()),
+  jsx: () =>
+    import('@codemirror/lang-javascript').then((module) => module.javascript({ jsx: true })),
+  typescript: () =>
+    import('@codemirror/lang-javascript').then((module) => module.javascript({ typescript: true })),
+  tsx: () =>
+    import('@codemirror/lang-javascript').then((module) =>
+      module.javascript({ jsx: true, typescript: true }),
+    ),
   json: () => import('@codemirror/lang-json').then((module) => module.json()),
   markdown: () => import('@codemirror/lang-markdown').then((module) => module.markdown()),
 };

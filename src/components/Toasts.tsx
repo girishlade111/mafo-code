@@ -11,6 +11,7 @@ const ICONS: Record<NotificationKind, typeof Info> = {
 
 export function Toasts() {
   const notifications = useNotificationStore((state) => state.notifications);
+  const actions = useNotificationStore((state) => state.actions);
   const dismiss = useNotificationStore((state) => state.dismiss);
 
   if (notifications.length === 0) return null;
@@ -19,12 +20,25 @@ export function Toasts() {
     <div className="toast-stack" aria-live="polite" aria-atomic="false">
       {notifications.map((notification) => {
         const Icon = ICONS[notification.kind];
+        const action = actions[notification.id];
         return (
           <div key={notification.id} className="toast" data-kind={notification.kind} role="status">
             <span className="toast__icon" aria-hidden="true">
               <Icon size={13} strokeWidth={1.8} />
             </span>
             <span className="toast__message">{notification.message}</span>
+            {action ? (
+              <button
+                type="button"
+                className="toast__action"
+                onClick={() => {
+                  action.run();
+                  dismiss(notification.id);
+                }}
+              >
+                {action.label}
+              </button>
+            ) : null}
             <button
               type="button"
               className="toast__dismiss"

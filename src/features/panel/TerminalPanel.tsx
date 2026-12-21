@@ -14,7 +14,7 @@ function entry(kind: TerminalEntry['kind'], text: string): TerminalEntry {
 }
 
 const WELCOME: TerminalEntry[] = [
-  entry('system', 'Code Compiler terminal. This is a small command console, not a system shell.'),
+  entry('system', 'Mafó Code terminal. This is a small command console, not a system shell.'),
   entry('system', 'Type "help" to list commands.'),
 ];
 

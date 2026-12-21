@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { LogEntry, PreviewStatus, Problem } from '@/types';
+import { isScriptLanguage } from '@/types';
 import {
   buildMissingPageDocument,
   composePreviewDocument,
@@ -633,7 +634,7 @@ export function usePreviewEngine(): PreviewEngine {
                   ? 'text/html; charset=utf-8'
                   : file.language === 'css'
                     ? 'text/css; charset=utf-8'
-                    : file.language === 'javascript'
+                    : isScriptLanguage(file.language)
                       ? 'text/javascript; charset=utf-8'
                       : 'text/plain; charset=utf-8';
           } else {
