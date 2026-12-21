@@ -9,8 +9,11 @@ import type {
 import { FONT_FAMILY_STACKS, type Preferences } from '@/features/settings/preferences';
 import { LANGUAGE_LABEL, MONACO_LANGUAGE } from '@/services/project/project-types';
 import { canFormatLanguage, formatSource } from '@/services/format/formatter';
+import { abbreviationAtCursor, expandAbbreviation } from '@/services/editor/emmet';
 import { notify } from '@/stores/notification-store';
 import { configureMonaco, monaco, MONACO_THEME } from './monaco-setup';
+
+const EMMET_LANGUAGES = new Set(['html', 'jsx', 'tsx']);
 
 interface MonacoEditorProps {
   projectId: string;
@@ -247,6 +250,43 @@ export function MonacoEditor({
       keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF],
       run: () => {
         void formatActiveModel();
+      },
+    });
+
+    // Emmet-style expansion on Tab for HTML/JSX files. Falls back to normal
+    // indentation when the text before the cursor is not an abbreviation.
+    editor.addAction({
+      id: 'cc-emmet-expand',
+      label: 'Expand abbreviation',
+      keybindings: [monaco.KeyCode.Tab],
+      run: () => {
+        const model = editor.getModel();
+        const position = editor.getPosition();
+        const registry = modelsRef.current;
+        if (!model || !position || !registry) return;
+        const fileId = findFileId(registry, model);
+        const file = fileId ? filesRef.current.find((item) => item.id === fileId) : null;
+        if (!file || !EMMET_LANGUAGES.has(file.language)) {
+          editor.trigger('emmet', 'type', { text: '\t' });
+          return;
+        }
+        const lineText = model.getLineContent(position.lineNumber);
+        const before = lineText.slice(0, position.column - 1);
+        const candidate = abbreviationAtCursor(before);
+        const expanded = candidate ? expandAbbreviation(candidate.text) : null;
+        if (!candidate || !expanded) {
+          editor.trigger('emmet', 'type', { text: '\t' });
+          return;
+        }
+        const range = new monaco.Range(
+          position.lineNumber,
+          candidate.start + 1,
+          position.lineNumber,
+          position.column,
+        );
+        editor.executeEdits('emmet', [{ range, text: expanded }]);
+        const endColumn = candidate.start + expanded.length + 1;
+        editor.setPosition({ lineNumber: position.lineNumber, column: endColumn });
       },
     });
 

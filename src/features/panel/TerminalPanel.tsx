@@ -42,6 +42,8 @@ export function TerminalPanel() {
   const selectFile = useWorkspaceStore((state) => state.selectFile);
   const createFile = useWorkspaceStore((state) => state.createFile);
   const duplicateFile = useWorkspaceStore((state) => state.duplicateFile);
+  const deleteFile = useWorkspaceStore((state) => state.deleteFile);
+  const renameFile = useWorkspaceStore((state) => state.renameFile);
   const setEntryFile = useWorkspaceStore((state) => state.setEntryFile);
   const saveNow = useWorkspaceStore((state) => state.saveNow);
   const requestNavigation = useEditorStore((state) => state.requestNavigation);
@@ -117,6 +119,8 @@ export function TerminalPanel() {
       },
       createFile: (path) => createFile(path).path,
       duplicateFile: (fileId, targetPath) => duplicateFile(fileId, targetPath)?.path ?? null,
+      deleteFile: (fileId) => deleteFile(fileId),
+      renameFile: (fileId, path) => renameFile(fileId, path).path,
       setEntryFile,
       saveNow: () => saveNow({ explicit: true }),
       gotoLine: (fileId, line, column) => requestNavigation(fileId, line, column),

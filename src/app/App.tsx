@@ -42,6 +42,9 @@ const GlobalSearchDialog = lazy(() =>
 const CommandPalette = lazy(() =>
   import('@/features/palette/CommandPalette').then((m) => ({ default: m.CommandPalette })),
 );
+const QuickOpenDialog = lazy(() =>
+  import('@/features/search/QuickOpenDialog').then((m) => ({ default: m.QuickOpenDialog })),
+);
 
 const PANEL_MIN = 120;
 const PANEL_MAX = 520;
@@ -85,6 +88,7 @@ export function App() {
   const [dialog, setDialog] = useState<DialogName>(null);
   const [resetting, setResetting] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
   const closeDialog = useCallback(() => setDialog(null), []);
 
   useEffect(() => {
@@ -131,6 +135,15 @@ export function App() {
   const runPreview = useCallback(() => {
     requestRestart();
   }, [requestRestart]);
+
+  const workspace = useWorkspaceStore((state) => state.workspace);
+  const orderedFiles = useMemo(
+    () =>
+      workspace.fileOrder
+        .map((id) => workspace.files[id])
+        .filter((file): file is NonNullable<typeof file> => Boolean(file)),
+    [workspace],
+  );
 
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const ws = useWorkspaceStore.getState();
@@ -318,6 +331,11 @@ export function App() {
       if (key === 'p' && event.shiftKey) {
         event.preventDefault();
         setPaletteOpen((open) => !open);
+        return;
+      }
+      if (key === 'p' && !event.shiftKey) {
+        event.preventDefault();
+        setQuickOpen((open) => !open);
         return;
       }
       if (key === 's') {
@@ -574,6 +592,18 @@ export function App() {
             open
             commands={paletteCommands}
             onClose={() => setPaletteOpen(false)}
+          />
+        ) : null}
+        {quickOpen ? (
+          <QuickOpenDialog
+            open
+            files={orderedFiles}
+            onSelect={(fileId) => {
+              const ws = useWorkspaceStore.getState();
+              ws.selectFile(fileId);
+              update({ activeFile: fileId });
+            }}
+            onClose={() => setQuickOpen(false)}
           />
         ) : null}
       </Suspense>

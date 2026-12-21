@@ -1,7 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Braces,
-  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +11,7 @@ import {
   FilePlus2,
   FileText,
   Hash,
+  History,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -34,6 +34,8 @@ import { notify } from '@/stores/notification-store';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { Dialog } from '@/components/Dialog';
 import { CodeMirrorEditor } from './CodeMirrorEditor';
+import { FileTree } from './FileTree';
+import { FileHistoryDialog } from './FileHistoryDialog';
 
 // Monaco is heavy (~3.8 MB); load it only when the desktop editor actually mounts.
 const MonacoEditor = lazy(() =>
@@ -124,6 +126,7 @@ export function EditorPane({
   const [scrollState, setScrollState] = useState({ left: false, right: false });
   const [dragFileId, setDragFileId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [historyFileId, setHistoryFileId] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const actionsRef = useRef<HTMLDivElement | null>(null);
@@ -291,12 +294,6 @@ export function EditorPane({
     scrollRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
   };
 
-  const filteredListFiles = useMemo(() => {
-    const query = fileFilter.trim().toLowerCase();
-    if (!query) return files;
-    return files.filter((file) => file.path.toLowerCase().includes(query));
-  }, [files, fileFilter]);
-
   const contextFile = contextMenu ? workspace.files[contextMenu.fileId] ?? null : null;
 
   return (
@@ -449,32 +446,13 @@ export function EditorPane({
                   </div>
                 ) : null}
                 <div className="editor-file-menu__list">
-                  {filteredListFiles.length === 0 ? (
-                    <div className="editor-file-menu__empty">No matching files</div>
-                  ) : (
-                    filteredListFiles.map((file) => (
-                      <button
-                        key={file.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={file.id === activeFileId}
-                        className="menu__item"
-                        title={file.path}
-                        onClick={() => selectFile(file.id)}
-                      >
-                        <span
-                          className="editor-file-menu__dot"
-                          style={{ background: LANGUAGE_COLOR_VAR[file.language] }}
-                          aria-hidden="true"
-                        />
-                        <span className="editor-file-menu__path">{file.path}</span>
-                        {file.id === workspace.entryFileId ? (
-                          <Star size={11} aria-hidden="true" />
-                        ) : null}
-                        {file.id === activeFileId ? <Check size={11} aria-hidden="true" /> : null}
-                      </button>
-                    ))
-                  )}
+                  <FileTree
+                    files={files}
+                    activeFileId={activeFileId}
+                    entryFileId={workspace.entryFileId}
+                    filter={fileFilter}
+                    onSelect={selectFile}
+                  />
                 </div>
               </div>
             ) : null}
@@ -516,6 +494,19 @@ export function EditorPane({
                 >
                   <Copy size={13} aria-hidden="true" />
                   Duplicate…
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu__item"
+                  disabled={!activeFile}
+                  onClick={() => {
+                    setActionsOpen(false);
+                    setHistoryFileId(activeFile?.id ?? null);
+                  }}
+                >
+                  <History size={13} aria-hidden="true" />
+                  Version history…
                 </button>
                 <button
                   type="button"
@@ -825,6 +816,12 @@ export function EditorPane({
           Export a ZIP first if you want to keep a copy of this file.
         </div>
       </Dialog>
+
+      <FileHistoryDialog
+        open={historyFileId !== null}
+        fileId={historyFileId}
+        onClose={() => setHistoryFileId(null)}
+      />
     </section>
   );
 }

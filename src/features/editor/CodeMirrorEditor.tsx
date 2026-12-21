@@ -2,7 +2,10 @@ import { useEffect, useRef } from 'react';
 import type { Extension } from '@codemirror/state';
 import type { EditorView as EditorViewType, ViewUpdate } from '@codemirror/view';
 import type { NavigationRequest, ProjectLanguage, ThemeName } from '@/types';
+import { abbreviationAtCursor, expandAbbreviation } from '@/services/editor/emmet';
 import { useEditorStore } from '@/stores/editor-store';
+
+const EMMET_LANGUAGES = new Set<ProjectLanguage>(['html', 'jsx', 'tsx']);
 
 interface CodeMirrorEditorProps {
   file: string;
@@ -160,6 +163,24 @@ export function CodeMirrorEditor({
           { key: 'Mod-Shift-l', run: selectSelectionMatches, preventDefault: true },
           { key: 'Mod-Shift-k', run: deleteLine, preventDefault: true },
           { key: 'Mod-Alt-g', run: gotoLine, preventDefault: true },
+          {
+            key: 'Tab',
+            run: (view) => {
+              if (!EMMET_LANGUAGES.has(language)) return false;
+              const head = view.state.selection.main.head;
+              const line = view.state.doc.lineAt(head);
+              const before = line.text.slice(0, head - line.from);
+              const candidate = abbreviationAtCursor(before);
+              const expanded = candidate ? expandAbbreviation(candidate.text) : null;
+              if (!candidate || !expanded) return false;
+              const from = line.from + candidate.start;
+              view.dispatch({
+                changes: { from, to: head, insert: expanded },
+                selection: { anchor: from + expanded.length },
+              });
+              return true;
+            },
+          },
         ]),
         languageCompartment.of(languageExtension),
         themeCompartment.of(themeExtension),

@@ -47,6 +47,8 @@ export interface TerminalContext {
   openFile: (fileId: string) => void;
   createFile: (path: string) => string;
   duplicateFile: (fileId: string, targetPath?: string) => string | null;
+  deleteFile: (fileId: string) => boolean;
+  renameFile: (fileId: string, path: string) => string;
   setEntryFile: (fileId: string) => boolean;
   saveNow: () => Promise<boolean>;
   gotoLine: (fileId: string, line: number, column?: number) => void;
@@ -75,6 +77,9 @@ const HELP_LINES = [
   '  files                    List project files and sizes',
   '  open <path|#>            Open a file by path or number',
   '  new <path>               Create a file (e.g. new pages/about.html)',
+  '  touch <path>             Create an empty file if it does not exist',
+  '  rm <path>                Delete a file (undo with Ctrl+Z toast)',
+  '  mv <path> <new path>     Rename or move a file',
   '  duplicate [path]         Duplicate the active file',
   '  entry [path]             Show or set the entry page',
   '  save                     Save the project now',
@@ -121,6 +126,7 @@ const SHORTCUT_LINES = [
   '  Ctrl+Alt+G        Go to line (editor)',
   '  Ctrl+F / Ctrl+H   Find / replace (editor)',
   '  Ctrl+Shift+F      Search in project',
+  '  Ctrl+P            Quick open a file',
   '  Shift+Alt+F       Format document (editor)',
   '  Ctrl+Shift+P      Command palette',
   '  Ctrl+L            Clear terminal (when focused)',
@@ -270,6 +276,52 @@ export function executeTerminalCommand(raw: string, context: TerminalContext): T
       } catch (error) {
         return {
           lines: [errorLine(error instanceof Error ? error.message : 'Could not duplicate that file.')],
+        };
+      }
+    }
+    case 'touch': {
+      const path = args.join(' ');
+      if (!path) return { lines: [errorLine('Usage: touch <path> (e.g. touch pages/about.html)')] };
+      const existing = findFileByRef(workspace, path);
+      if (existing) return { lines: linesOf(`${existing.path} already exists.`) };
+      try {
+        const createdPath = context.createFile(path);
+        return { lines: linesOf(`Created ${createdPath}.`) };
+      } catch (error) {
+        return {
+          lines: [errorLine(error instanceof Error ? error.message : 'Could not create that file.')],
+        };
+      }
+    }
+    case 'rm':
+    case 'del':
+    case 'delete': {
+      const ref = args.join(' ');
+      if (!ref) return { lines: [errorLine('Usage: rm <path>')] };
+      const target = findFileByRef(workspace, ref);
+      if (!target) return { lines: [errorLine(`No file matches "${ref}".`)] };
+      if (files.length <= 1) {
+        return { lines: [errorLine('Cannot delete the last file in the project.')] };
+      }
+      const ok = context.deleteFile(target.id);
+      if (!ok) return { lines: [errorLine(`Could not delete ${target.path}.`)] };
+      return { lines: linesOf(`Deleted ${target.path}.`) };
+    }
+    case 'mv':
+    case 'rename': {
+      const targetPath = args[args.length - 1];
+      const sourceRef = args.slice(0, -1).join(' ');
+      if (!sourceRef || !targetPath || args.length < 2) {
+        return { lines: [errorLine('Usage: mv <path> <new path>')] };
+      }
+      const target = findFileByRef(workspace, sourceRef);
+      if (!target) return { lines: [errorLine(`No file matches "${sourceRef}".`)] };
+      try {
+        const renamed = context.renameFile(target.id, targetPath);
+        return { lines: linesOf(`Renamed ${target.path} to ${renamed}.`) };
+      } catch (error) {
+        return {
+          lines: [errorLine(error instanceof Error ? error.message : 'Could not rename that file.')],
         };
       }
     }

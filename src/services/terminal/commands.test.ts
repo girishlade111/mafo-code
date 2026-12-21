@@ -76,6 +76,8 @@ function makeContext(overrides: Partial<TerminalContext> = {}): TerminalContext 
     openFile: vi.fn(),
     createFile: vi.fn((path: string) => path),
     duplicateFile: vi.fn(() => 'index copy.html'),
+    deleteFile: vi.fn(() => true),
+    renameFile: vi.fn((_fileId: string, path: string) => path),
     setEntryFile: vi.fn(() => true),
     saveNow: vi.fn(async () => true),
     gotoLine: vi.fn(),
@@ -182,6 +184,54 @@ describe('terminal commands', () => {
     const context = makeContext({ history: ['status', 'files'] });
     expect(textOf(executeTerminalCommand('history', context))).toContain('status');
     expect(textOf(executeTerminalCommand('shortcuts', context))).toContain('Ctrl+Tab');
+  });
+
+  it('deletes a file with rm and refuses the last file', () => {
+    const context = makeContext();
+    const result = executeTerminalCommand('rm app.js', context);
+    expect(textOf(result)).toContain('Deleted app.js.');
+    expect(context.deleteFile).toHaveBeenCalledWith('f3');
+
+    const lastFile = makeContext({
+      workspace: {
+        ...makeWorkspace(),
+        files: { f1: makeFile('f1', 'index.html', '<h1>Hello</h1>') },
+        fileOrder: ['f1'],
+        activeFileId: 'f1',
+        entryFileId: 'f1',
+        activeWebsitePageId: 'f1',
+      },
+    });
+    expect(textOf(executeTerminalCommand('rm index.html', lastFile))).toContain(
+      'Cannot delete the last file',
+    );
+  });
+
+  it('renames a file with mv and surfaces store errors', () => {
+    const context = makeContext();
+    const result = executeTerminalCommand('mv app.js src/app.js', context);
+    expect(textOf(result)).toContain('Renamed app.js to src/app.js.');
+    expect(context.renameFile).toHaveBeenCalledWith('f3', 'src/app.js');
+
+    const failing = makeContext({
+      renameFile: () => {
+        throw new Error('A file with that path already exists.');
+      },
+    });
+    expect(textOf(executeTerminalCommand('mv app.js index.html', failing))).toContain(
+      'already exists',
+    );
+  });
+
+  it('creates an empty file with touch and skips existing files', () => {
+    const context = makeContext();
+    expect(textOf(executeTerminalCommand('touch pages/new.html', context))).toContain(
+      'Created pages/new.html.',
+    );
+    expect(context.createFile).toHaveBeenCalledWith('pages/new.html');
+    expect(textOf(executeTerminalCommand('touch index.html', context))).toContain(
+      'index.html already exists.',
+    );
   });
 
   it('rejects unknown commands', () => {

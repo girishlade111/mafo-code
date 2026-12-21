@@ -3,9 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!--
+      script-src keeps 'unsafe-inline' and https: on purpose: the live preview is a
+      srcdoc iframe, which inherits this policy, and user code legitimately runs
+      inline scripts and loads CDN libraries. Everything else is locked down.
+    -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self' https: data: blob:; script-src 'self' 'unsafe-inline' https: blob:; style-src 'self' 'unsafe-inline' https: blob:; img-src 'self' data: blob: https:; font-src 'self' data: blob: https:; media-src 'self' data: blob: https:; worker-src 'self' blob:; connect-src 'self' https: ws: wss:; object-src 'none'; base-uri 'self';"
+      content="default-src 'self' https: data: blob:; script-src 'self' 'unsafe-inline' https: blob:; style-src 'self' 'unsafe-inline' https: blob:; img-src 'self' data: blob: https:; font-src 'self' data: blob: https:; media-src 'self' data: blob: https:; worker-src 'self' blob:; connect-src 'self' https: ws: wss:; frame-src 'self' blob: data:; manifest-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self';"
     />
     <meta name="color-scheme" content="dark light" />
     <meta

@@ -20,6 +20,7 @@ const SHORTCUTS: ReadonlyArray<{ keys: string; action: string }> = [
   { keys: 'Ctrl + F / Ctrl + H', action: 'Find / replace in the editor' },
   { keys: 'Ctrl + Shift + F', action: 'Search across project files' },
   { keys: 'Shift + Alt + F', action: 'Format the active file in the editor' },
+  { keys: 'Ctrl + P', action: 'Quick open a file by name' },
   { keys: 'Ctrl + Shift + P', action: 'Open the command palette' },
   { keys: 'Ctrl + L', action: 'Clear the terminal when focused' },
   { keys: 'Esc', action: 'Close a dialog, menu, or fullscreen preview' },
